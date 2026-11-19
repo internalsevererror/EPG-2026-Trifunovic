@@ -21,3 +21,9 @@
 `git push -u origin master` - naredi push na master vejo
 
 `cd E*` in `touch .gitkeep` v vsakem folderju
+
+`git checkout -b E1_test` - nova veja E1_test
+
+`git switch master` - spremeni trenutno vejo na master
+
+`git merge E1_test` - merge master in E1_test
