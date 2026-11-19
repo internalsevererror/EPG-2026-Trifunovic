@@ -53,3 +53,21 @@ rsconnect/
 src/*.o
 src/*.so
 src/*.dll
+
+# --- podatki in vmesne datoteke (EPG) ---
+data/
+*.vcf
+*.vcf.gz
+*.bed
+*.bim
+*.fam
+*.ped
+*.map
+*.raw
+*.log
+*.nosex
+*.exe
+
+# --- renderirani izhodi Quarto/Rmarkdown ---
+*_files/
+*.html
