@@ -26,4 +26,4 @@
 
 `git switch master` - spremeni trenutno vejo na master
 
-`git merge E1_test` - merge master in E1_test
+`git merge E1_test` - merge master in E1_test, seveda se ne bo nic pokazalo kot log, ker ni bilo spremembe na master veji. Fast-Forward merge.
