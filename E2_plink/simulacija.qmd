@@ -412,3 +412,30 @@ bind_rows(fst_skozi_cas(0), fst_skozi_cas(0.002), fst_skozi_cas(0.02), fst_skozi
   geom_line(linewidth = 1) +
   labs(x = "generacija", y = expression(F[ST]), colour = NULL)
 ```
+
+## Naloge
+
+### 1.
+```{r}
+#|echo: false
+
+set.seed(42)
+populacije <- tibble(
+  generacija = rep(0:100, 4),
+  p = c(zdrs(5, 0.5, 100), zdrs(5, 0.5, 100), zdrs(100, 0.5, 100), zdrs(100, 0.5, 100)),
+  populacija = rep(c("N = 5 (1)", "N = 5 (2)", "N = 100 (1)", "N = 100 (2)"), each = 101),
+  N = rep(c("N = 5", "N = 100"), each = 2 * 101)
+)
+
+ggplot(populacije, aes(generacija, p, colour = N, group = populacija)) +
+  geom_line(linewidth = 0.9) +
+  scale_colour_manual(values = c("N = 5" = "#B5542C", "N = 100" = "#1F5FA8")) +
+  ylim(0, 1) +
+  labs(x = "generacija", y = "frekvenca alela A", colour = NULL)
+```
+Populacija z N=100 je se ohrani heterozigotnost, ko dve N = 5 populacij imajo alel A fiksiran.
+
+### 2.
+
+
+
