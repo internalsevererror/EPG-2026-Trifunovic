@@ -1,0 +1,414 @@
+---
+title: "E2 - simulacija"
+author: "ISE"
+format: html
+editor: visual
+---
+
+## Frekvence alelov in genotipov
+
+```{r}
+#| echo: false
+
+library(tidyverse)
+set.seed(2026)
+theme_set(theme_minimal(base_size = 12))
+
+genotipi <- c(AA = 30, AG = 15, GG = 5) # število osebkov z vsakim genotipom
+n <- sum(genotipi) # vseh osebkov
+
+frek_genotipov <- genotipi / n # frekvence genotipov
+p <- (2 * genotipi[["AA"]] + genotipi[["AG"]]) / (2 * n) # AA nosi 2 alela A, AG enega; vseh alelov je 2n
+q <- 1 - p
+
+frek_genotipov
+
+c(p = p, q = q)
+```
+
+## Bogastvo alelov in alelna raznovrstnost
+
+```{r}
+#| echo: false
+
+  populacije <- tibble(
+  alel = 1:5,
+  POP1 = c(0.2, 0.2, 0.2, 0.2, 0.2),
+  POP2 = c(0.01, 0.01, 0.01, 0.01, 0.96),
+  POP3 = c(0.6, 0.4, 0, 0, 0)
+)
+
+populacije |>
+  pivot_longer(-alel, names_to = "populacija", values_to = "p") |>   # ena vrstica = en alel v eni populaciji
+  group_by(populacija) |>
+  summarise(bogastvo      = sum(p > 0),        # število alelov
+            He            = 1 - sum(p^2),      # pričakovana heterozigotnost
+            raznovrstnost = 1 / sum(p^2))      # efektivno število alelov
+```
+
+## Pričakovane frekvence genotipov
+
+```{r}
+#|echo: false
+
+hwe <- tibble(p = seq(0, 1, by = 0.01)) |>    # frekvence alela A od 0 do 1
+  mutate(AA = p^2,                              # pričakovane frekvence genotipov
+         Aa = 2 * p * (1 - p),
+         aa = (1 - p)^2)
+
+hwe |>
+  pivot_longer(-p, names_to = "genotip", values_to = "frekvenca") |>
+  ggplot(aes(p, frekvenca, colour = genotip)) +
+  geom_line(linewidth = 1.2) +
+  scale_colour_manual(values = c(AA = "#D62728", Aa = "#2CA02C", aa = "#1F77B4")) +
+  labs(x = "frekvenca alela A (p)", y = "frekvenca genotipa", colour = NULL)
+```
+
+## Ena generacija naključnega parjenja
+
+```{r}
+#|echo: false
+
+starsi <- c(AA = 50, Aa = 0, aa = 50)
+p_starsi <- (2 * starsi[["AA"]] + starsi[["Aa"]]) / (2 * sum(starsi))   # frekvenca alela A v genskem skladu
+
+alel_1 <- rbinom(1000, 1, p_starsi)     # prvi alel vsakega potomca (1 = A, 0 = a)
+alel_2 <- rbinom(1000, 1, p_starsi)     # drugi alel, neodvisno od prvega
+stevilo_A <- alel_1 + alel_2            # 2 = AA, 1 = Aa, 0 = aa
+
+potomci <- c(AA = sum(stevilo_A == 2), Aa = sum(stevilo_A == 1), aa = sum(stevilo_A == 0))
+rbind(starsi = starsi / sum(starsi), potomci = potomci / sum(potomci), HWE = c(0.25, 0.5, 0.25))
+```
+
+## Test HWE
+
+```{r}
+#|echo: false
+
+test_hwe <- function(genotipi) {
+  n <- sum(genotipi)
+  p <- (2 * genotipi[[1]] + genotipi[[2]]) / (2 * n)                 # frekvenca alela
+  pricakovani <- n * c(p^2, 2 * p * (1 - p), (1 - p)^2)              # pričakovano število osebkov
+  chi2 <- sum((genotipi - pricakovani)^2 / pricakovani)              # razlika med opaženim in pričakovanim
+  tibble(p = p, Ho = genotipi[[2]] / n, He = 2 * p * (1 - p),
+         F = 1 - Ho / He, chi2 = chi2, p_vrednost = pchisq(chi2, df = 1, lower.tail = FALSE))
+}
+
+bind_rows(primer = test_hwe(genotipi), starsi = test_hwe(starsi), potomci = test_hwe(potomci), .id = "populacija")
+```
+
+## Wahlundov učinek
+
+```{r}
+#|echo: false
+
+hwe_genotipi <- function(p, n) round(n * c(AA = p^2, Aa = 2 * p * (1 - p), aa = (1 - p)^2))   # genotipi pri HWE
+
+pop_A <- hwe_genotipi(0.8, 100)
+pop_B <- hwe_genotipi(0.2, 100)
+zdruzeni <- pop_A + pop_B                      # vzorec, v katerem sta obe populaciji skupaj
+
+bind_rows(A = test_hwe(pop_A), B = test_hwe(pop_B), zdruzeni = test_hwe(zdruzeni), .id = "vzorec")
+```
+
+### Odgovor na vprasanje
+
+```{r}
+#|echo: false
+
+hwe_genotipi <- function(p, n) round(n * c(AA = p^2, Aa = 2 * p * (1 - p), aa = (1 - p)^2))   # genotipi pri HWE
+
+pop_A <- hwe_genotipi(0.6, 100)
+pop_B <- hwe_genotipi(0.4, 100)
+zdruzeni <- pop_A + pop_B                      # vzorec, v katerem sta obe populaciji skupaj
+
+bind_rows(A = test_hwe(pop_A), B = test_hwe(pop_B), zdruzeni = test_hwe(zdruzeni), .id = "vzorec")
+```
+
+## Ena populacija
+
+```{r}
+#|echo: false
+
+zdrs <- function(N, p0, generacije) {
+  p <- numeric(generacije + 1)          # prazen vektor za frekvence
+  p[1] <- p0                            # začetna frekvenca alela A
+  for (t in 1:generacije) {
+    kopije_A <- rbinom(1, size = 2 * N, prob = p[t])   # koliko od 2N kopij v novi generaciji je A
+    p[t + 1] <- kopije_A / (2 * N)                     # nova frekvenca alela A
+  }
+  p                                     # vrne frekvence za vse generacije
+}
+
+zdrs(N = 20, p0 = 0.5, generacije = 10)  # primer: frekvenca alela v prvih 10 generacijah
+```
+
+### Primer dveh majhnih in dveh velikih populacij
+
+```{r}
+#|echo: false
+
+set.seed(24)   # seme, pri katerem se v eni majhni populaciji A fiksira, v drugi izgubi (poskusite tudi druga)
+# zanimivo z 1000 namesto 100
+populacije <- tibble(
+  generacija = rep(0:100, 4),
+  p = c(zdrs(20, 0.5, 100), zdrs(20, 0.5, 100), zdrs(1000, 0.5, 100), zdrs(1000, 0.5, 100)),
+  populacija = rep(c("N = 20 (1)", "N = 20 (2)", "N = 1000 (1)", "N = 1000 (2)"), each = 101),
+  N = rep(c("N = 20", "N = 1000"), each = 2 * 101)
+)
+
+ggplot(populacije, aes(generacija, p, colour = N, group = populacija)) +
+  geom_line(linewidth = 0.9) +
+  scale_colour_manual(values = c("N = 20" = "#B5542C", "N = 1000" = "#1F5FA8")) +
+  ylim(0, 1) +
+  labs(x = "generacija", y = "frekvenca alela A", colour = NULL)
+```
+
+## Več populacij: skupni vzorec in naključje
+
+```{r}
+#|echo: false
+
+frekvence <- replicate(30, zdrs(N = 20, p0 = 0.5, generacije = 100))   # matrika: vrstice = generacije, stolpci = populacije
+
+sprehod <- tibble(generacija = rep(0:100, 30),
+                  populacija = rep(1:30, each = 101),
+                  p          = as.vector(frekvence)) |>
+  group_by(populacija) |>
+  mutate(izid = case_when(last(p) == 1 ~ "A fiksiran",
+                          last(p) == 0 ~ "A izgubljen",
+                          TRUE         ~ "še polimorfen"))
+
+ggplot(sprehod, aes(generacija, p, group = populacija, colour = izid)) +
+  geom_line(alpha = 0.8) +
+  scale_colour_manual(values = c(`A fiksiran` = "#B5542C", `A izgubljen` = "#1F5FA8", `še polimorfen` = "grey60")) +
+  labs(x = "generacija", y = "frekvenca alela A", colour = NULL)
+```
+
+## Fiksacija in izguba
+
+```{r}
+#|echo: false
+
+konec_05 <- replicate(1000, last(zdrs(N = 20, p0 = 0.5, generacije = 300)))   # frekvenca na koncu, p0 = 0,5
+konec_01 <- replicate(1000, last(zdrs(N = 20, p0 = 0.1, generacije = 300)))   # p0 = 0,1
+
+tibble(p0        = c(0.5, 0.1),
+       fiksiran  = c(mean(konec_05 == 1), mean(konec_01 == 1)),   # delež populacij, kjer je A fiksiran
+       izgubljen = c(mean(konec_05 == 0), mean(konec_01 == 0)))
+```
+
+## Izguba heterozigotnosti
+
+```{r}
+#|echo: false
+
+povprecna_He <- function(N, lokusi = 200, generacije = 100) {
+  p <- replicate(lokusi, zdrs(N, 0.5, generacije))   # matrika: vrstice = generacije, stolpci = lokusi
+  rowMeans(2 * p * (1 - p))                           # povprečna He v vsaki generaciji
+}
+
+izguba <- tibble(generacija = rep(0:100, 3),
+                 N  = rep(c(10, 50, 250), each = 101),
+                 He = c(povprecna_He(10), povprecna_He(50), povprecna_He(250))) |>
+  mutate(pricakovano = 0.5 * (1 - 1 / (2 * N))^generacija)
+
+ggplot(izguba, aes(generacija, He, colour = factor(N))) +
+  geom_point(size = 0.8) +
+  geom_line(aes(y = pricakovano)) +
+  labs(x = "generacija", y = "povprečna He", colour = "N")
+```
+
+## Kako Ne izmerimo
+
+```{r}
+#|echo: false
+
+ocena_ne <- function(He, generacija) {
+  naklon <- coef(lm(log(He) ~ generacija))[["generacija"]]   # naklon premice log(He) ~ generacija
+  1 / (2 * (1 - exp(naklon)))                               # iz naklona izračunamo Ne
+}
+```
+
+## Razmerje med spoloma
+
+```{r}
+#|echo: false
+
+simuliraj_spola <- function(N_m, N_f, generacije = 50, lokusi = 1000) {
+  p  <- rep(0.5, lokusi)                       # frekvenca alela na vsakem lokusu
+  He <- mean(2 * p * (1 - p))
+  for (t in 1:generacije) {
+    p_samci  <- rbinom(lokusi, 2 * N_m, p) / (2 * N_m)   # geni N_m samcev, ki se razmnožujejo
+    p_samice <- rbinom(lokusi, 2 * N_f, p) / (2 * N_f)   # geni N_f samic
+    p <- (p_samci + p_samice) / 2              # potomci: polovica genov od očetov, polovica od mater
+    He <- c(He, mean(2 * p * (1 - p)))         # shranimo povprečno He
+  }
+  tibble(generacija = 0:generacije, He = He)
+}
+
+s1 <- simuliraj_spola(50, 50)
+s2 <- simuliraj_spola(20, 80)
+s3 <- simuliraj_spola(5, 95)
+
+tibble(samci      = c(50, 20, 5),
+       samice     = c(50, 80, 95),
+       formula    = 4 * samci * samice / (samci + samice),
+       simulacija = c(ocena_ne(s1$He, s1$generacija), ocena_ne(s2$He, s2$generacija), ocena_ne(s3$He, s3$generacija)))
+```
+
+## Nihanje velikosti populacije
+
+```{r}
+#|echo: false
+
+velikosti <- c(rep(500, 10), rep(20, 2), rep(500, 10))   # 10 generacij po 500, 2 po 20, 10 po 500
+c(aritmeticna = mean(velikosti),
+  harmonicna  = length(velikosti) / sum(1 / velikosti))
+```
+
+### Graf
+
+```{r}
+#|echo: false
+
+rast <- tibble(generacija = 0:27,
+               N = round(20 * exp(0.1 * generacija))) |>     # eksponentna rast z 20 na ~300
+  mutate(Ne = (generacija + 1) / cumsum(1 / N))              # harmonična sredina do vsake generacije
+
+rast |>
+  pivot_longer(c(N, Ne), names_to = "velikost", values_to = "vrednost") |>
+  ggplot(aes(generacija, vrednost, colour = velikost)) +
+  geom_line(linewidth = 1.2) +
+  scale_colour_manual(values = c(N = "#B5542C", Ne = "#1F5FA8"),
+                      labels = c(N = "dejanska velikost (N)", Ne = "efektivna velikost (Ne)")) +
+  labs(x = "generacija", y = "velikost populacije", colour = NULL)
+```
+
+## Ozko grlo in učinek ustanovitelja
+
+```{r}
+#|echo: false
+
+frek0 <- 0.8^(0:19)                   # 20 alelov z vse manjšo frekvenco
+frek0 <- frek0 / sum(frek0)           # frekvence morajo skupaj dati 1
+round(frek0, 3)
+
+c(bogastvo = 20, He = 1 - sum(frek0^2))
+```
+
+## Ozko grlo
+
+```{r}
+#|echo: false
+
+ena_populacija <- function(velikosti, frek0) {
+  f <- frek0
+  bogastvo <- numeric(length(velikosti))
+  He <- numeric(length(velikosti))
+  for (t in seq_along(velikosti)) {
+    N <- velikosti[t]
+    kopije <- rmultinom(1, size = 2 * N, prob = f)   # koliko od 2N kopij je vsakega od 20 alelov
+    f <- as.vector(kopije) / (2 * N)                  # nove frekvence alelov
+    bogastvo[t] <- sum(f > 0)                         # koliko alelov je še prisotnih
+    He[t] <- 1 - sum(f^2)
+  }
+  tibble(generacija = seq_along(velikosti), bogastvo = bogastvo, He = He)
+}
+
+velikosti <- c(rep(2000, 10), rep(10, 5), rep(2000, 30))
+ponovitve <- bind_rows(replicate(200, ena_populacija(velikosti, frek0), simplify = FALSE))
+
+grlo <- ponovitve |>
+  group_by(generacija) |>
+  summarise(bogastvo = mean(bogastvo) / 20,                  # delež začetnega bogastva (20 alelov)
+            He       = mean(He) / (1 - sum(frek0^2)))        # delež začetne He
+
+grlo |>
+  pivot_longer(-generacija, names_to = "mera", values_to = "delez") |>
+  ggplot(aes(generacija, delez, colour = mera)) +
+  annotate("rect", xmin = 10.5, xmax = 15.5, ymin = -Inf, ymax = Inf, alpha = 0.15) +
+  geom_line(linewidth = 1.2) +
+  scale_colour_manual(values = c(bogastvo = "#B5542C", He = "#1F5FA8"),
+                      labels = c(bogastvo = "bogastvo alelov", He = "He")) +
+  labs(x = "generacija", y = "delež začetne vrednosti", colour = NULL)
+```
+
+## Učinek ustanovitelja
+
+```{r}
+#|echo: false
+
+ustanovitev <- function(k) {
+  aleli <- sample(1:20, size = 2 * k, replace = TRUE, prob = frek0)   # 2k kopij gena ustanoviteljev
+  f <- table(aleli) / (2 * k)                                         # frekvence alelov v novi populaciji
+  c(bogastvo = length(f) / 20,                                        # delež izvornih 20 alelov
+    He = (1 - sum(f^2)) / (1 - sum(frek0^2)))                         # delež izvorne He
+}
+
+k_vrednosti <- c(1, 2, 5, 10, 20, 50)
+povprecja <- sapply(k_vrednosti, function(k) rowMeans(replicate(1000, ustanovitev(k))))   # povprečje 1000 ponovitev za vsak k
+ustanovitelji <- tibble(k = k_vrednosti, bogastvo = povprecja["bogastvo", ], He = povprecja["He", ])
+
+ustanovitelji |>
+  pivot_longer(-k, names_to = "mera", values_to = "delez") |>
+  ggplot(aes(k, delez, colour = mera)) +
+  geom_line(linewidth = 1.2) + geom_point(size = 2) +
+  scale_x_log10(breaks = c(1, 2, 5, 10, 20, 50)) +
+  scale_colour_manual(values = c(bogastvo = "#B5542C", He = "#1F5FA8"),
+                      labels = c(bogastvo = "bogastvo alelov", He = "He")) +
+  labs(x = "število ustanoviteljev (k)", y = "delež izvorne raznolikosti", colour = NULL)
+```
+
+## Migracije izenačujejo frekvence
+
+```{r}
+#|echo: false
+
+priblizevanje <- function(m, generacije = 50) {
+  p1 <- 0.9; p2 <- 0.1
+  for (t in 1:generacije) {
+    p1_nova <- (1 - m) * p1[t] + m * p2[t]     # del populacije 1 nadomestijo priseljenci iz 2
+    p2_nova <- (1 - m) * p2[t] + m * p1[t]     # in obratno
+    p1 <- c(p1, p1_nova); p2 <- c(p2, p2_nova)
+  }
+  tibble(m = m, generacija = 0:generacije, p1 = p1, p2 = p2)
+}
+
+bind_rows(priblizevanje(0.01), priblizevanje(0.05), priblizevanje(0.1)) |>
+  pivot_longer(c(p1, p2), names_to = "populacija", values_to = "p") |>
+  ggplot(aes(generacija, p, colour = populacija)) +
+  geom_hline(yintercept = 0.5, linetype = "dashed", colour = "grey60") +
+  geom_line(linewidth = 1.1) +
+  facet_wrap(~ paste("m =", m)) +
+  scale_colour_manual(values = c(p1 = "#B5542C", p2 = "#1F5FA8")) +
+  labs(x = "generacija", y = "frekvenca alela", colour = NULL)
+```
+
+## Zdrs proti migracijam: FST
+
+```{r}
+#|echo: false
+
+fst_skozi_cas <- function(m, N = 50, generacije = 200, lokusi = 500) {
+  p1 <- rep(0.5, lokusi); p2 <- rep(0.5, lokusi)        # frekvence na vseh lokusih v obeh populacijah
+  FST <- numeric(generacije)
+  for (t in 1:generacije) {
+    p1_m <- (1 - m) * p1 + m * p2                       # 1. migracije
+    p2_m <- (1 - m) * p2 + m * p1
+    p1 <- rbinom(lokusi, 2 * N, p1_m) / (2 * N)         # 2. zdrs v vsaki populaciji posebej
+    p2 <- rbinom(lokusi, 2 * N, p2_m) / (2 * N)
+    HS <- mean((2 * p1 * (1 - p1) + 2 * p2 * (1 - p2)) / 2)   # povprečna He znotraj populacij
+    p_skupna <- (p1 + p2) / 2
+    HT <- mean(2 * p_skupna * (1 - p_skupna))                 # He združene populacije
+    FST[t] <- (HT - HS) / HT
+  }
+  tibble(m = m, generacija = 1:generacije, FST = FST)
+}
+
+bind_rows(fst_skozi_cas(0), fst_skozi_cas(0.002), fst_skozi_cas(0.02), fst_skozi_cas(0.1)) |>
+  mutate(m = paste0("m = ", m, " (Nm = ", 50 * m, ")")) |>
+  ggplot(aes(generacija, FST, colour = m)) +
+  geom_line(linewidth = 1) +
+  labs(x = "generacija", y = expression(F[ST]), colour = NULL)
+```
