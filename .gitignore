@@ -71,3 +71,5 @@ data/
 # --- renderirani izhodi Quarto/Rmarkdown ---
 *_files/
 *.html
+
+rezultati/
