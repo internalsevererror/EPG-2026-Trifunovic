@@ -1,0 +1,840 @@
+---
+title: "E3_plink"
+format: 
+  html:
+    df-print: kable
+author: "Sever Trifunović"
+editor: visual
+---
+
+```{r}
+#|echo: false
+
+# naložimo paket tidyverse (branje tabel, urejanje podatkov in grafi)
+library(tidyverse)
+
+# ime mape s podatki in programoma PLINK
+podatki <- "podatki"
+
+# ime mape, v katero bo PLINK pisal svoje datoteke
+rezultati <- "rezultati"
+
+# na Windows imajo programi končnico .exe, na macOS in Linuxu je nimajo
+exe <- ifelse(.Platform$OS.type == "windows", ".exe", "")
+
+# pot do programa PLINK 2 (npr. podatki/plink2.exe)
+plink2_pot <- file.path(podatki, paste0("plink2", exe))
+plink2_pot
+
+# pot do programa PLINK 1.9 (npr. podatki/plink.exe)
+plink19_pot <- file.path(podatki, paste0("plink", exe))
+plink19_pot
+
+# pot do datoteke VCF z genotipi
+vcf_pot <- file.path(podatki, "eagle.vcf.gz")
+vcf_pot
+
+# vsaki državi določimo barvo
+barve_drzav <- c(
+  # Islandija (otok)
+  IS = "#0072B2",
+  # Grenlandija (otok)
+  GL = "#009E73",
+  # Norveška (celina)
+  NO = "#D55E00",
+  # Danska (celina)
+  DK = "#E69F00",
+  # Estonija (celina)
+  ES = "#CC79A7",
+  # Turčija (1 historični vzorec)
+  TU = "#7F7F7F")
+barve_drzav
+
+# preberemo tabelo z opisom vseh orlov (ena vrstica = en osebek)
+meta <- read_csv(file.path(podatki, "eagle_metadata.csv"), show_col_types = FALSE)
+
+# izpišemo prvih šest vrstic, da vidimo, kateri stolpci so v tabeli
+head(meta)
+
+meta |> distinct(meta$CO)
+```
+
+```{r}
+#|echo: false
+
+# preštejemo osebke za vsako kombinacijo države, otoka/celine in obdobja
+stevilo <- count(meta, CO, otok_celina, obdobje)
+
+# obdobji (historični, sodobni) damo v ločena stolpca; kjer ni osebkov, zapišemo 0
+stevilo <- pivot_wider(stevilo, names_from = obdobje, values_from = n, values_fill = 0)
+
+# izpišemo kot urejeno tabelo
+knitr::kable(stevilo, caption = "Število osebkov po državah in obdobjih.")
+
+
+```
+
+```{r}
+#|echo: false
+
+# iz stisnjenega VCF preberemo prvih 300 vrstic (glava ima približno 220 vrstic)
+zacetek <- readLines(gzfile(vcf_pot), n = 300)
+
+# obdržimo samo vrstice glave: začnejo se z ##
+glava <- zacetek[startsWith(zacetek, "##")]
+
+# koliko vrstic ima glava
+length(glava)
+
+# izpišemo vrstice, ki opisujejo polja FORMAT (GT, AD, DP ...)
+grep("##FORMAT", glava, value = TRUE)
+
+# poiščemo vrstico z imeni stolpcev: začne se z #CHROM
+vrstica_chrom <- zacetek[startsWith(zacetek, "#CHROM")]
+
+# vrstico razrežemo na imena stolpcev (ločena so s tabulatorjem, \t)
+stolpci <- strsplit(vrstica_chrom, "\t")[[1]]
+
+# izpišemo prvih 12 imen: 9 stolpcev z opisom variante in prvi trije osebki
+head(stolpci, 12)
+
+# število osebkov = vsi stolpci minus 9 stolpcev z opisom variante
+osebkov_vcf <- length(stolpci) - 9
+osebkov_vcf
+```
+
+```{r}
+#|echo: false
+
+# Funkcija plink2(): vse, kar napišemo v oklepaj, R zbere v tri pike (...)
+plink2 <- function(...) {
+
+  # našim argumentom dodamo opis kromosomov orla: 26 avtosomov, brez X, Y, XY in MT
+  argumenti <- c(..., "--chr-set", "26", "no-x", "no-y", "no-xy", "no-mt")
+
+  # izpišemo ukaz, kot bi ga napisali v terminal
+  cat("plink2", ..., "\n")
+
+  # poženemo PLINK; ves njegov izpis shranimo v izpis (en element = ena vrstica)
+  izpis <- system2(plink2_pot, argumenti, stdout = TRUE, stderr = TRUE)
+
+  # pobrišemo sprotno napredovanje (0%, 1%, 2% ...), ki ga PLINK izpisuje med računanjem
+  izpis <- gsub("[0-9]+%", "", izpis)
+
+  # PLINK ime datoteke za "loaded from" zapiše v naslednjo vrstico, zato besedo "from" na koncu pobrišemo
+  izpis <- sub(" from$", "", izpis)
+
+  # obdržimo vrstice o naloženih (loaded), odstranjenih (removed) in preostalih (remaining) ter napake (Error)
+  pomembne <- grep("loaded|removed|remaining|Error", izpis, value = TRUE)
+
+  # izpišemo jih, vsako v svojo vrstico
+  cat(pomembne, sep = "\n")
+}
+```
+
+```{r}
+#|echo: false
+
+# izpišemo različico PLINK 2 (če programa ni na pravem mestu, dobimo napako)
+system2(plink2_pot, "--version", stdout = TRUE)
+
+# izpišemo različico PLINK 1.9
+system2(plink19_pot, "--version", stdout = TRUE)
+```
+
+```{r}
+#|echo: false
+
+# uvozimo VCF v PLINK
+plink2("--vcf", vcf_pot,
+       "--allow-extra-chr",
+       "--snps-only", "just-acgt",
+       "--max-alleles", "2",
+       "--set-all-var-ids", "@:#",
+       "--make-bed",
+       "--out", "rezultati/orel_0_uvoz")
+
+# PLINK ves svoj izpis zapiše tudi v dnevnik .log; preberemo ga
+dnevnik <- readLines("rezultati/orel_0_uvoz.log")
+
+# poiščemo vrstico, v kateri piše, koliko variant je v VCF
+vrstica <- grep("variants scanned", dnevnik, value = TRUE)
+vrstica
+
+# iz vrstice vzamemo število (potrebujemo ga za kaskado na koncu vaje)
+vcf_snp <- as.integer(str_extract(vrstica, "[0-9]+"))
+vcf_snp
+
+# preberemo tabelo, ki oznaki ENA (npr. LR606181.1) pripiše številko kromosoma
+kromosomi <- read_delim(file.path(podatki, "chromosoms_eagle.csv"), delim = ";", show_col_types = FALSE)
+head(kromosomi)
+```
+
+```{r}
+#|echo: false
+
+# preberemo .bim (ena vrstica = en SNP); datoteka nima glave, zato imena stolpcev določimo sami
+bim <- read_tsv("rezultati/orel_0_uvoz.bim",
+                # kromosom, ime SNP-ja, cM, položaj, alela
+                col_names = c("chr", "id", "cm", "poz", "a1", "a2"),
+                # c = besedilo, d = decimalno število, i = celo število
+                col_types = "ccdicc")
+head(bim, 3)
+
+# za vsak SNP poiščemo, v kateri vrstici tabele kromosomi je njegova oznaka ENA
+vrstica_kromosoma <- match(bim$chr, kromosomi$ENA_accession)
+
+# oznako ENA zamenjamo s številko kromosoma iz te vrstice
+bim$chr <- kromosomi$Chromosome[vrstica_kromosoma]
+
+# SNP-ju damo novo ime: kromosom:položaj (npr. 1:12345)
+bim$id <- paste0(bim$chr, ":", bim$poz)
+
+# preverimo, ali ima vsak SNP številko kromosoma (0 = vsi imajo)
+sum(is.na(bim$chr))
+```
+
+```{r}
+#|echo: false
+
+# popravljen .bim zapišemo nazaj (brez glave, kot ga pričakuje PLINK)
+write_tsv(bim, "rezultati/orel_0_uvoz.bim", col_names = FALSE)
+head(bim, 3)
+
+# preberemo .fam (ena vrstica = en osebek); tudi ta datoteka nima glave
+fam <- read_table("rezultati/orel_0_uvoz.fam",
+                  # skupina, ime osebka, starša, spol, fenotip
+                  col_names = c("fid", "iid", "oce", "mati", "spol", "fenotip"),
+                  # c = besedilo, i = celo število
+                  col_types = "cciiii")
+head(fam, 3)
+
+# za vsak osebek poiščemo, v kateri vrstici metapodatkov je
+vrstica_osebka <- match(fam$iid, meta$vcf_id)
+
+# v stolpec fid zapišemo skupino osebka iz metapodatkov (npr. IS_Con)
+fam$fid <- meta$skupina[vrstica_osebka]
+
+# preverimo, ali ima vsak osebek skupino (0 = vsi imajo)
+sum(is.na(fam$fid))
+
+# popravljen .fam zapišemo nazaj
+write_tsv(fam, "rezultati/orel_0_uvoz.fam", col_names = FALSE)
+head(fam, 3)
+```
+
+```{r}
+#|echo: false
+
+# preštejemo SNP-je na vsakem kromosomu
+snp_na_kromosom <- count(bim, chr)
+
+# kromosomi so že preimenovani, a jih R hrani kot besedilo;
+# spremenimo jih v števila, da so na grafu po vrsti (1, 2, 3 ... in ne 1, 10, 11 ...)
+snp_na_kromosom$chr <- as.integer(snp_na_kromosom$chr)
+
+# narišemo stolpčni graf
+# kromosom na osi x, število SNP-jev na osi y
+ggplot(snp_na_kromosom, aes(x = factor(chr), y = n)) +
+  # en stolpec za vsak kromosom
+  geom_col(fill = "#0072B2") +
+  # imena osi
+  labs(x = "Kromosom", y = "Število SNP-jev") +
+  # preprost videz grafa
+  theme_minimal()
+```
+
+```{r}
+#|echo: false
+
+# preštejemo manjkajoče genotipe
+plink2(
+  # vhodni nabor
+  "--bfile", "rezultati/orel_0_uvoz",
+  # manjkajoči genotipi po osebkih (.smiss) in po SNP-jih (.vmiss)
+  "--missing",
+  # ime izhodnih datotek
+  "--out", "rezultati/orel_0_uvoz")
+
+# preberemo .smiss (ena vrstica = en osebek)
+smiss <- read_tsv("rezultati/orel_0_uvoz.smiss", show_col_types = FALSE)
+head(smiss)
+
+# obdržimo dva stolpca in ju preimenujemo: IID v vcf_id (kot v metapodatkih), F_MISS v f_miss
+osebki <- select(smiss, vcf_id = IID, f_miss = F_MISS)
+
+# vsakemu osebku dodamo njegove metapodatke (država, obdobje ...); tabeli povežemo prek stolpca vcf_id
+osebki <- left_join(osebki, meta, by = "vcf_id")
+```
+
+```{r}
+#|echo: false
+
+# vsak osebek je ena točka; reorder() osebke uredi od najmanj do največ manjkajočih
+ggplot(osebki, aes(x = f_miss, y = reorder(vcf_id, f_miss), colour = CO)) +
+  # rdeča črta: izbrana meja --mind 0.8
+  geom_vline(xintercept = 0.8, linetype = "dashed", colour = "#C62828") +
+  # točka za vsak osebek
+  geom_point(size = 2) +
+  # historični in sodobni v ločenih panelih
+  facet_grid(obdobje ~ ., scales = "free_y", space = "free_y") +
+  # barve držav
+  scale_colour_manual(values = barve_drzav) +
+  # imena osi in legende
+  labs(x = "Delež manjkajočih genotipov", y = NULL, colour = "Država") +
+  # preprost videz grafa
+  theme_minimal() +
+  # manjša imena osebkov na osi y
+  theme(axis.text.y = element_text(size = 5))
+```
+
+```{r}
+#|echo: false
+
+# osebke razdelimo po obdobju (historični, sodobni)
+po_obdobjih <- group_by(osebki, obdobje)
+
+# za vsako obdobje izračunamo povzetek
+povzetek_miss <- summarise(po_obdobjih,
+                           # število osebkov
+                           osebkov = n(),
+                           # mediana deleža manjkajočih
+                           mediana = median(f_miss),
+                           # največji delež manjkajočih
+                           najvec  = max(f_miss),
+                           # koliko osebkov ima več kot 50 % manjkajočih
+                           nad_0.5 = sum(f_miss > 0.5),
+                           # koliko osebkov ima več kot 80 % manjkajočih
+                           nad_0.8 = sum(f_miss > 0.8))
+
+# izpišemo kot urejeno tabelo (digits = 3: tri decimalna mesta)
+knitr::kable(povzetek_miss, digits = 3, caption = "Manjkajoči genotipi po obdobjih.")
+
+# osebke razdelimo po skupinah (npr. IS_Con, DK_His)
+po_skupinah <- group_by(osebki, skupina)
+
+# za vsako skupino preštejemo, koliko osebkov ostane pri različnih mejah --mind
+mind_meje <- summarise(po_skupinah,
+                       # vseh osebkov v skupini
+                       vseh     = n(),
+                       # ostane pri --mind 0.05
+                       pri_0.05 = sum(f_miss <= 0.05),
+                       # ostane pri --mind 0.2
+                       pri_0.2  = sum(f_miss <= 0.2),
+                       # ostane pri --mind 0.5
+                       pri_0.5  = sum(f_miss <= 0.5),
+                       # ostane pri --mind 0.8
+                       pri_0.8  = sum(f_miss <= 0.8),
+                       # ostane pri --mind 0.9
+                       pri_0.9  = sum(f_miss <= 0.9))
+
+# izpišemo kot urejeno tabelo
+knitr::kable(mind_meje, caption = "Koliko osebkov iz vsake skupine ostane pri različnih mejah `--mind`.")
+```
+
+```{r}
+#|echo: false
+
+# odstranimo osebke z več kot 80 % manjkajočih genotipov
+plink2(
+  # vhodni nabor
+  "--bfile", "rezultati/orel_0_uvoz",
+  # meja: največ 80 % manjkajočih genotipov na osebek
+  "--mind", "0.8",
+  # zapišemo nov nabor
+  "--make-bed",
+  # ime novega nabora
+  "--out", "rezultati/orel_1_mind80")
+
+# PLINK imena odstranjenih osebkov zapiše v datoteko .mindrem.id; preberemo jo
+odstranjeni <- read_tsv("rezultati/orel_1_mind80.mindrem.id", show_col_types = FALSE)
+odstranjeni
+
+# ponovno preštejemo manjkajoče genotipe, zdaj brez odstranjenih osebkov
+plink2(
+  # vhodni nabor
+  "--bfile", "rezultati/orel_1_mind80",
+  # manjkajoči genotipi po osebkih in SNP-jih
+  "--missing",
+  # ime izhodnih datotek
+  "--out", "rezultati/orel_1_mind80")
+
+# preberemo .vmiss (ena vrstica = en SNP)
+# ID preberemo kot besedilo (c), sicer bi R ime 1:33303 razumel kot uro
+snp_miss <- read_tsv("rezultati/orel_1_mind80.vmiss", col_types = cols(ID = "c"), show_col_types = FALSE)
+head(snp_miss)
+```
+
+```{r}
+#|echo: false
+
+# histogram: koliko SNP-jev ima določen delež manjkajočih genotipov
+# delež manjkajočih na osi x
+ggplot(snp_miss, aes(x = F_MISS)) +
+  # en stolpec = en manjkajoči osebek več (85 osebkov)
+  geom_histogram(binwidth = 1 / 85, fill = "#0072B2", colour = "white") +
+  # črte: možne meje za --geno
+  geom_vline(xintercept = c(0.05, 0.1, 0.2), linetype = "dashed") +
+  # imena osi
+  labs(x = "Delež manjkajočih genotipov na SNP", y = "Število SNP-jev") +
+  # preprost videz grafa
+  theme_minimal()
+```
+
+```{r}
+#|echo: false
+
+# preštejemo, koliko SNP-jev ostane pri različnih mejah --geno
+geno_meje <- summarise(snp_miss,
+                       # vseh SNP-jev
+                       vseh     = n(),
+                       # ostane pri --geno 0.05
+                       pri_0.05 = sum(F_MISS <= 0.05),
+                       # ostane pri --geno 0.1
+                       pri_0.1  = sum(F_MISS <= 0.1),
+                       # ostane pri --geno 0.15
+                       pri_0.15 = sum(F_MISS <= 0.15),
+                       # ostane pri --geno 0.2
+                       pri_0.2  = sum(F_MISS <= 0.2))
+
+# izpišemo kot urejeno tabelo (big.mark: pika med tisočicami)
+knitr::kable(geno_meje, format.args = list(big.mark = "."), caption = "Koliko SNP-jev ostane pri različnih mejah `--geno`.")
+```
+
+```{r}
+#|echo: false
+
+# odstranimo SNP-je z več kot 20 % manjkajočih genotipov
+plink2(
+  # vhodni nabor
+  "--bfile", "rezultati/orel_1_mind80",
+  # meja: največ 20 % manjkajočih genotipov na SNP
+  "--geno", "0.2",
+  # zapišemo nov nabor
+  "--make-bed",
+  # ime novega nabora
+  "--out", "rezultati/orel_2_geno20")
+```
+
+## Filter 3: podvojeni vzorci (KING in --remove)
+
+```{r}
+#|echo: false
+# izračunamo sorodnost KING za vse pare osebkov
+plink2(
+  # vhodni nabor
+  "--bfile", "rezultati/orel_2_geno20",
+  # tabela sorodnosti KING (.kin0)
+  "--make-king-table",
+  # ime izhodne datoteke
+  "--out", "rezultati/orel_2_geno20")
+
+# preberemo .kin0 (ena vrstica = en par osebkov)
+king <- read_tsv("rezultati/orel_2_geno20.kin0", show_col_types = FALSE)
+
+# stolpec #FID1 preimenujemo v FID1 (z znakom # v imenu je stolpec neroden za uporabo)
+king <- rename(king, FID1 = `#FID1`)
+head(king)
+```
+
+```{r}
+#|echo: false
+
+# obdržimo samo pare s sorodnostjo nad mejo za sorodnike 1. stopnje (0,177)
+sorodni <- filter(king, KINSHIP > 0.177)
+
+# pare uredimo od najbolj do najmanj sorodnih
+sorodni <- arrange(sorodni, desc(KINSHIP))
+
+# vsakemu paru dodamo opis: nad 0,354 je verjetno isti osebek dvakrat, sicer sorodnik 1. stopnje
+sorodni$odnos <- if_else(sorodni$KINSHIP > 0.354, "podvojen vzorec?", "1. stopnja")
+
+# obdržimo samo stolpce, ki jih potrebujemo, in jih preimenujemo
+sorodni <- select(sorodni, skupina = FID1, osebek1 = IID1, osebek2 = IID2, NSNP, IBS0, KINSHIP, odnos)
+
+# izpišemo kot urejeno tabelo
+knitr::kable(sorodni, digits = 3, caption = "Pari s sorodnostjo 1. stopnje ali več.")
+```
+
+```{r}
+#|echo: false
+
+# izberemo pare, ki so verjetno isti osebek dvakrat
+podvojeni <- filter(sorodni, odnos == "podvojen vzorec?")
+
+# za prvi osebek v paru poiščemo delež manjkajočih genotipov v tabeli osebki
+podvojeni$miss1 <- osebki$f_miss[match(podvojeni$osebek1, osebki$vcf_id)]
+
+# enako za drugi osebek v paru
+podvojeni$miss2 <- osebki$f_miss[match(podvojeni$osebek2, osebki$vcf_id)]
+
+# odstranimo osebek z več manjkajočimi: če ima prvi več, odstranimo prvega, sicer drugega
+podvojeni$slabsi <- if_else(podvojeni$miss1 > podvojeni$miss2, podvojeni$osebek1, podvojeni$osebek2)
+
+# izpišemo samo stolpce, po katerih smo se odločili
+select(podvojeni, osebek1, osebek2, miss1, miss2, slabsi)
+```
+
+```{r}
+#|echo: false
+
+# PLINK za --remove potrebuje dva stolpca: skupino (FID) in ime osebka (IID)
+# imena osebkov, ki jih odstranimo
+iid <- podvojeni$slabsi
+# njihove skupine iz metapodatkov
+fid <- meta$skupina[match(iid, meta$vcf_id)]
+# oba stolpca v eno tabelo
+odstrani <- tibble(fid, iid)
+
+# seznam za --remove zapišemo v datoteko (brez glave)
+write_tsv(odstrani, "rezultati/seznam_podvojeni.txt", col_names = FALSE)
+
+# sorodnike 1. stopnje shranimo v datoteko za vaji 5 in 6
+sorodniki_1 <- filter(sorodni, odnos == "1. stopnja")
+write_tsv(sorodniki_1, "rezultati/seznam_sorodniki_1_stopnje.tsv")
+
+# odstranimo podvojene vzorce
+plink2(
+  # vhodni nabor
+  "--bfile", "rezultati/orel_2_geno20",
+  # seznam osebkov, ki jih odstranimo
+  "--remove", "rezultati/seznam_podvojeni.txt",
+  # zapišemo nov nabor
+  "--make-bed",
+  # ime novega nabora
+  "--out", "rezultati/orel_3_brez_podvojenih")
+```
+
+## Filter 4: redki aleli (--maf), samo za analize strukture
+
+```{r}
+#|echo: false
+
+# izračunamo frekvence alelov za vsak SNP
+plink2(
+  # vhodni nabor
+  "--bfile", "rezultati/orel_3_brez_podvojenih",
+  # frekvence alelov (.afreq)
+  "--freq",
+  # ime izhodne datoteke
+  "--out", "rezultati/orel_3_brez_podvojenih")
+
+
+# preberemo .afreq (ena vrstica = en SNP)
+# ID preberemo kot besedilo (c), sicer bi R ime 1:33303 razumel kot uro
+frek <- read_tsv("rezultati/orel_3_brez_podvojenih.afreq", col_types = cols(ID = "c"), show_col_types = FALSE)
+
+# stolpec #CHROM preimenujemo v CHROM
+frek <- rename(frek, CHROM = `#CHROM`)
+
+# MAF je frekvenca redkejšega alela: manjša od ALT_FREQS in 1 - ALT_FREQS
+frek$maf <- pmin(frek$ALT_FREQS, 1 - frek$ALT_FREQS)
+head(frek)
+```
+
+```{r}
+#|echo: false
+
+# histogram MAF: koliko SNP-jev ima določeno frekvenco redkejšega alela
+# MAF na osi x
+ggplot(frek, aes(x = maf)) +
+  # stolpci širine 0,01
+  geom_histogram(binwidth = 0.01, boundary = 0, fill = "#009E73", colour = "white") +
+  # črti: pogosti meji 0,01 in 0,05
+  geom_vline(xintercept = c(0.01, 0.05), linetype = "dashed") +
+  # imena osi
+  labs(x = "MAF", y = "Število SNP-jev") +
+  # preprost videz grafa
+  theme_minimal()
+```
+
+```{r}
+#|echo: false
+
+# preštejemo, koliko SNP-jev bi odstranili pri različnih mejah --maf
+maf_meje <- summarise(frek,
+                      # vseh SNP-jev
+                      vseh     = n(),
+                      # odstranimo pri --maf 0.01
+                      pod_0.01 = sum(maf < 0.01),
+                      # odstranimo pri --maf 0.05
+                      pod_0.05 = sum(maf < 0.05),
+                      # odstranimo pri --maf 0.1
+                      pod_0.1  = sum(maf < 0.1))
+
+# izpišemo kot urejeno tabelo (big.mark: pika med tisočicami)
+knitr::kable(maf_meje, format.args = list(big.mark = "."))
+```
+
+```{r}
+#|echo: false
+
+# odstranimo SNP-je z MAF pod 0,05 (nabor za analize strukture)
+plink2(
+  # vhodni nabor
+  "--bfile", "rezultati/orel_3_brez_podvojenih",
+  # obdržimo SNP-je z MAF ≥ 0,05
+  "--maf", "0.05",
+  # zapišemo nov nabor
+  "--make-bed",
+  # ime novega nabora
+  "--out", "rezultati/orel_4_maf05")
+```
+
+## Preverba brez filtra: Hardy-Weinbergovo ravnovesje (HWE)
+
+```{r}
+#|echo: false
+
+# test HWE za vsak SNP na vseh orlih skupaj
+plink2(
+  # vhodni nabor
+  "--bfile", "rezultati/orel_3_brez_podvojenih",
+  # test HWE (.hardy)
+  "--hardy",
+  # ime izhodne datoteke
+  "--out", "rezultati/orel_3_hwe_vsi")
+
+# preberemo .hardy (ena vrstica = en SNP)
+# ID preberemo kot besedilo (c), sicer bi R ime 1:33303 razumel kot uro
+hwe_vsi <- read_tsv("rezultati/orel_3_hwe_vsi.hardy", col_types = cols(ID = "c"), show_col_types = FALSE)
+head(hwe_vsi)
+```
+
+### Wahlundov učinek
+
+```{r}
+#|echo: false
+
+# PLINK-u skupino podamo v datoteki: zapišemo ime skupine za Islandijo in za Norveško
+writeLines("IS_Con", "rezultati/skupina_IS_Con.txt")
+writeLines("NO_Con", "rezultati/skupina_NO_Con.txt")
+
+# test HWE samo za sodobne islandske orle
+plink2(
+  # vhodni nabor
+  "--bfile", "rezultati/orel_3_brez_podvojenih",
+  # obdržimo samo skupino IS_Con
+  "--keep-fam", "rezultati/skupina_IS_Con.txt",
+  # test HWE
+  "--hardy",
+  # ime izhodne datoteke
+  "--out", "rezultati/orel_3_hwe_IS_Con")
+```
+
+```{r}
+#|echo: false
+
+# test HWE samo za sodobne norveške orle
+plink2(
+  # vhodni nabor
+  "--bfile", "rezultati/orel_3_brez_podvojenih",
+  # obdržimo samo skupino NO_Con
+  "--keep-fam", "rezultati/skupina_NO_Con.txt",
+  # test HWE
+  "--hardy",
+  # ime izhodne datoteke
+  "--out", "rezultati/orel_3_hwe_NO_Con")
+
+# preberemo oba rezultata (rezultat za vse orle, hwe_vsi, smo prebrali zgoraj)
+# ID preberemo kot besedilo (c), sicer bi R ime 1:33303 razumel kot uro
+hwe_IS <- read_tsv("rezultati/orel_3_hwe_IS_Con.hardy", col_types = cols(ID = "c"), show_col_types = FALSE)
+# ID preberemo kot besedilo (c), sicer bi R ime 1:33303 razumel kot uro
+hwe_NO <- read_tsv("rezultati/orel_3_hwe_NO_Con.hardy", col_types = cols(ID = "c"), show_col_types = FALSE)
+
+# vsaki tabeli dodamo stolpec z imenom skupine, da jih po združitvi ločimo
+hwe_vsi$skupina <- "vsi"
+hwe_IS$skupina  <- "IS_Con"
+hwe_NO$skupina  <- "NO_Con"
+
+# vse tri tabele zložimo eno pod drugo (v vsaki so isti SNP-ji)
+hwe <- bind_rows(hwe_vsi, hwe_IS, hwe_NO)
+```
+
+```{r}
+#|echo: false
+
+# SNP-je razdelimo po skupinah (vsi, IS_Con, NO_Con)
+po_skupinah_hwe <- group_by(hwe, skupina)
+
+# za vsako skupino izračunamo povzetek
+hwe_skupine <- summarise(po_skupinah_hwe,
+                         # povprečna opažena heterozigotnost
+                         Ho = mean(`O(HET_A1)`),
+                         # povprečna pričakovana heterozigotnost
+                         He = mean(`E(HET_A1)`),
+                         # vseh SNP-jev (v vseh skupinah enako)
+                         SNP_jev = n(),
+                         # SNP-ji, ki so v skupini polimorfni (He > 0)
+                         polimorfnih = sum(`E(HET_A1)` > 0),
+                         # SNP-ji, ki značilno odstopajo od HWE (p < 10^-6)
+                         odstopa = sum(P < 1e-6))
+
+# primanjkljaj heterozigotov: F = 1 - Ho/He
+hwe_skupine$F <- 1 - hwe_skupine$Ho / hwe_skupine$He
+
+# izpišemo kot urejeno tabelo (tri decimalna mesta, vejica za decimalke, pika med tisočicami)
+knitr::kable(hwe_skupine, digits = 3, format.args = list(big.mark = ".", decimal.mark = ","),
+             caption = "Heterozigotnost in odstopanja od HWE na istih SNP-jih. F > 0 pomeni primanjkljaj heterozigotov.")
+```
+
+```{r}
+#|echo: false
+
+# Ho in He prestavimo v en stolpec (vrednost), njuno ime pa v stolpec tip; tako ju ggplot nariše drug ob drugem
+za_graf <- pivot_longer(hwe_skupine, c(Ho, He), names_to = "tip", values_to = "vrednost")
+
+# skupina na osi x, heterozigotnost na osi y
+ggplot(za_graf, aes(x = skupina, y = vrednost, fill = tip)) +
+  # stolpca Ho in He drug ob drugem
+  geom_col(position = "dodge") +
+  # vrstni red skupin na osi x
+  scale_x_discrete(limits = c("vsi", "IS_Con", "NO_Con")) +
+  # barvi stolpcev
+  scale_fill_manual(values = c(He = "#E69F00", Ho = "#0072B2")) +
+  # imena osi
+  labs(x = NULL, y = "Povprečna heterozigotnost", fill = NULL) +
+  # preprost videz grafa
+  theme_minimal()
+```
+
+## Vezavno neravnovesje (LD)
+
+```{r}
+#|echo: false
+
+# poiščemo SNP-je v vezavnem neravnovesju
+plink2(
+  # vhodni nabor
+  "--bfile", "rezultati/orel_3_brez_podvojenih",
+  # okno 50 SNP-jev, premik 5 SNP-jev, meja r² 0,2
+  "--indep-pairwise", "50", "5", "0.2",
+  # ime izhodnih datotek
+  "--out", "rezultati/orel_3_ld02")
+
+# preberemo seznam SNP-jev, ki bi ostali (.prune.in: en SNP = ena vrstica)
+ostali_ld <- readLines("rezultati/orel_3_ld02.prune.in")
+
+# koliko SNP-jev bi ostalo
+length(ostali_ld)
+```
+
+## Kaskada filtriranja
+
+```{r}
+#|echo: false
+
+# število SNP-jev v naboru = število vrstic v datoteki .bim
+snp_0 <- length(readLines("rezultati/orel_0_uvoz.bim"))
+snp_1 <- length(readLines("rezultati/orel_1_mind80.bim"))
+snp_2 <- length(readLines("rezultati/orel_2_geno20.bim"))
+snp_3 <- length(readLines("rezultati/orel_3_brez_podvojenih.bim"))
+snp_4 <- length(readLines("rezultati/orel_4_maf05.bim"))
+
+# število osebkov v naboru = število vrstic v datoteki .fam
+osebkov_0 <- length(readLines("rezultati/orel_0_uvoz.fam"))
+osebkov_1 <- length(readLines("rezultati/orel_1_mind80.fam"))
+osebkov_2 <- length(readLines("rezultati/orel_2_geno20.fam"))
+osebkov_3 <- length(readLines("rezultati/orel_3_brez_podvojenih.fam"))
+osebkov_4 <- length(readLines("rezultati/orel_4_maf05.fam"))
+
+# vse zložimo v tabelo: ena vrstica = en korak filtriranja
+kaskada <- tibble(
+  # opis koraka
+  korak = c("VCF (Dryad)",
+            "dvoalelni SNP-ji (`--snps-only`, `--max-alleles 2`)",
+            "osebki z ≤ 80 % manjkajočih (`--mind 0.8`)",
+            "SNP-ji z ≤ 20 % manjkajočih (`--geno 0.2`)",
+            "brez podvojenih vzorcev (KING > 0,354)",
+            "MAF ≥ 0,05 (`--maf 0.05`, samo za vajo 5)"),
+  # kratko ime za graf
+  kratko = c("VCF", "dvoalelni", "--mind 0.8", "--geno 0.2", "brez podvojenih", "--maf 0.05"),
+  # število SNP-jev (VCF iz dnevnika uvoza)
+  SNP_jev = c(vcf_snp, snp_0, snp_1, snp_2, snp_3, snp_4),
+  # število osebkov (VCF iz glave)
+  osebkov = c(osebkov_vcf, osebkov_0, osebkov_1, osebkov_2, osebkov_3, osebkov_4))
+
+# koliko smo jih odstranili: število v prejšnjem koraku (lag) minus število v tem koraku
+kaskada$odstranjenih_SNP <- lag(kaskada$SNP_jev) - kaskada$SNP_jev
+kaskada$odstranjenih_osebkov <- lag(kaskada$osebkov) - kaskada$osebkov
+
+# prvi korak nima prejšnjega, zato je tam NA; v tabeli namesto NA pustimo prazno polje
+options(knitr.kable.NA = "")
+
+# izpišemo tabelo brez stolpca kratko (tega potrebujemo samo za graf)
+knitr::kable(select(kaskada, -kratko), format.args = list(big.mark = "."),
+             caption = "Kaskada filtriranja: število SNP-jev in osebkov po vsakem koraku.")
+```
+
+```{r}
+#|echo: false
+
+# SNP-je in osebke prestavimo v en stolpec (stevilo), da ju narišemo v dveh panelih
+za_graf <- pivot_longer(kaskada, c(SNP_jev, osebkov), names_to = "kaj", values_to = "stevilo")
+
+# korake uredimo v vrstnem redu filtriranja (sicer bi jih ggplot uredil po abecedi)
+za_graf$kratko <- factor(za_graf$kratko, levels = kaskada$kratko)
+
+# korak na osi x, število na osi y
+ggplot(za_graf, aes(x = kratko, y = stevilo)) +
+  # stolpec za vsak korak
+  geom_col(fill = "#1F5FA8") +
+  # število nad stolpcem
+  geom_text(aes(label = format(stevilo, big.mark = ".")), vjust = -0.3, size = 3.2) +
+  # SNP-ji in osebki v ločenih panelih
+  facet_wrap(~ kaj, ncol = 1, scales = "free_y") +
+  # pika med tisočicami na osi y
+  scale_y_continuous(labels = scales::label_number(big.mark = "."),
+                     # prostor za številke nad stolpci
+                     expand = expansion(mult = c(0, 0.15))) +
+  # ime osi x
+  labs(x = "korak filtriranja", y = NULL) +
+  # preprost videz grafa
+  theme_minimal()
+```
+
+```{r}
+#|echo: false
+
+# nabor po QC brez filtra MAF prekopiramo pod imenom orel_qc (vse tri datoteke)
+file.copy("rezultati/orel_3_brez_podvojenih.bed", "rezultati/orel_qc.bed", overwrite = TRUE)
+
+file.copy("rezultati/orel_3_brez_podvojenih.bim", "rezultati/orel_qc.bim", overwrite = TRUE)
+
+file.copy("rezultati/orel_3_brez_podvojenih.fam", "rezultati/orel_qc.fam", overwrite = TRUE)
+
+# nabor z MAF ≥ 0,05 (za vajo 5) prekopiramo pod imenom orel_qc_maf05
+file.copy("rezultati/orel_4_maf05.bed", "rezultati/orel_qc_maf05.bed", overwrite = TRUE)
+
+file.copy("rezultati/orel_4_maf05.bim", "rezultati/orel_qc_maf05.bim", overwrite = TRUE)
+
+file.copy("rezultati/orel_4_maf05.fam", "rezultati/orel_qc_maf05.fam", overwrite = TRUE)
+
+# izpišemo vse datoteke v mapi rezultati, katerih ime se začne z orel_
+list.files("rezultati", pattern = "^orel_")
+```
+
+```{bash}
+#|echo: false
+
+plink2 --vcf eagle.vcf.gz --allow-extra-chr --snps-only just-acgt --max-alleles 2 --chr-set 26 no-x no-y no-xy no-mt --make-bed --out orel_0_uvoz
+# tu v .bim popravimo imena kromosomov in v .fam zapišemo skupine (kot pri uvozu VCF); seznam_podvojeni.txt naredimo s KING
+plink2 --bfile orel_0_uvoz --mind 0.8 --geno 0.2 --remove seznam_podvojeni.txt --chr-set 26 no-x no-y no-xy no-mt --make-bed --out orel_qc
+plink2 --bfile orel_qc --maf 0.05 --chr-set 26 no-x no-y no-xy no-mt --make-bed --out orel_qc_maf05
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
