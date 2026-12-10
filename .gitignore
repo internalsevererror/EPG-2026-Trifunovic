@@ -72,4 +72,6 @@ data/
 *_files/
 *.html
 
+# --- User added data ---
+*.zip
 rezultati/

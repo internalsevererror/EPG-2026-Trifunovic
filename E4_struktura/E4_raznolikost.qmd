@@ -1,0 +1,738 @@
+---
+title: "E4_raznolikost.qmd"
+author: "Sever Trifiunović"
+format: html
+editor: visual
+---
+
+```{r setup, include=FALSE}
+
+# knitr::opts_chunk\$set(
+#   echo = FALSE,
+#   warning = FALSE,
+#   message = FALSE
+# )
+
+```
+
+
+```{r}
+#|echo: false
+
+# install.packages("dartRverse")
+# install.packages("ggtern")
+# dartRverse::dartRverse_install("dartR.popgen")
+# install.packages("HardyWeinberg")
+```
+
+```{r}
+# naložimo paket tidyverse (branje tabel, urejanje podatkov in grafi)
+library(tidyverse)
+
+# naložimo pakete dartR (dartR.base, dartR.popgen ...)
+library(dartRverse)
+
+library(HardyWeinberg)
+
+# funkcije dartR naj ne izpisujejo sporočil o poteku
+gl.set.verbosity(0)
+```
+
+```{r}
+#|echo: false
+
+# mapa s programom PLINK iz vaje 3
+podatki <- "../E3_raznolikost/podatki"
+
+# mapa s končnim naborom iz vaje 3 (orel_qc)
+nabori <- "../E3_raznolikost/rezultati"
+```
+
+```{r}
+#|echo: false
+
+# ustvarimo mapo rezultati za to vajo
+dir.create("rezultati", showWarnings = FALSE)
+
+# na Windows imajo programi končnico .exe, na macOS in Linuxu je nimajo
+exe <- ifelse(.Platform$OS.type == "windows", ".exe", "")
+
+# pot do programa PLINK 2; normalizePath() jo pretvori v polno pot (Windows ne požene programa, če se pot začne z ../)
+plink2_pot <- normalizePath(file.path(podatki, paste0("plink2", exe)))
+plink2_pot
+```
+
+```{r}
+#|echo: false
+#|
+# vsaki državi določimo barvo (enako kot v vaji 3)
+barve_drzav <- c(
+  # Islandija (otok)
+  IS = "#0072B2",
+  # Grenlandija (otok)
+  GL = "#009E73",
+  # Norveška (celina)
+  NO = "#D55E00",
+  # Danska (celina)
+  DK = "#E69F00",
+  # Estonija (celina)
+  ES = "#CC79A7",
+  # Turčija (1 muzejski vzorec)
+  TU = "#7F7F7F")
+```
+
+## Iz PLINK-a v datoteko .raw
+
+```{r}
+#|echo: false
+
+# PLINK pokličemo neposredno s system2(); argumente naštejemo kot besedilo
+system2(plink2_pot, c(
+  # vhodni nabor iz vaje 3
+  "--bfile", file.path(nabori, "orel_qc"),
+  # kromosomi orla
+  "--chr-set", "26",
+  # izvoz v .raw s presledki
+  "--export", "A", "spaces",
+  # ime izhodne datoteke: rezultati/orel_qc.raw
+  "--out", "rezultati/orel_qc"),
+  # izpisa PLINK-a ne potrebujemo
+  stdout = FALSE)
+```
+
+## Branje v objekt genlight
+
+```{r}
+#|echo: false
+
+# preberemo .raw v objekt genlight (traja ~20 s)
+orli <- read.PLINK("rezultati/orel_qc.raw", quiet = TRUE)
+
+# izpišemo povzetek objekta
+orli
+```
+
+```{r}
+#|echo: false
+
+# koliko osebkov je v vsaki populaciji (skupini)
+table(pop(orli))
+
+# imena osebkov
+head(indNames(orli), 10)
+```
+
+# Izbor SNP-jev in skupin
+## Podvzorec 10.000 SNP-jev
+
+```{r}
+#|echo: false
+
+# začetek generatorja naključnih števil (vsi dobimo iste SNP-je)
+set.seed(2026)
+
+# naključno izberemo 10.000 SNP-jev brez ponavljanja
+orli10 <- gl.subsample.loc(orli, n = 10000, replace = FALSE)
+
+# preverimo in dopolnimo objekt za dartR
+orli10 <- gl.compliance.check(orli10)
+```
+
+## Majhne skupine izpustimo
+
+```{r}
+#|echo: false
+
+# skupine, ki jih primerjamo: najprej otoka, nato celina; pri vsaki državi najprej današnji, nato muzejski
+skupine <- c("IS_Con", "GL_Con", "GL_His", "NO_Con", "NO_His", "DK_Con", "DK_His")
+
+# obdržimo samo te skupine; recalc = TRUE ponovno izračuna statistike SNP-jev
+orli10 <- gl.keep.pop(orli10, pop.list = skupine, recalc = TRUE)
+
+# povzetek
+orli10
+```
+
+```{r}
+#|echo: false
+
+# skupine z današnjimi vzorci (Con)
+skupine_danasnji <- c("IS_Con", "GL_Con", "NO_Con", "DK_Con")
+
+# skupine z muzejskimi vzorci (His)
+skupine_muzejski <- c("GL_His", "NO_His", "DK_His")
+
+# objekta samo s temi skupinami
+orli_danasnji <- gl.keep.pop(orli10, pop.list = skupine_danasnji, recalc = TRUE)
+orli_muzejski <- gl.keep.pop(orli10, pop.list = skupine_muzejski, recalc = TRUE)
+```
+
+# Frekvence alelov
+
+```{r}
+#|echo: false
+
+# frekvence alelov za prvih 10 SNP-jev
+frekvence <- gl.alf(orli10[, 1:10])
+frekvence
+```
+
+```{r}
+#|echo: false
+
+# frekvenca alela za vsak SNP v vsaki skupini
+frek_skupine <- gl.allele.freq(orli10, by = "popxloc")
+
+# frekvenca redkejšega alela: manjša od frekvence alela in 1 − frekvenca alela
+frek_skupine$maf <- pmin(frek_skupine$frequency, 1 - frek_skupine$frequency)
+
+# država je prvi dve črki imena skupine
+frek_skupine$drzava <- str_sub(frek_skupine$popn, 1, 2)
+
+# prve vrstice
+head(frek_skupine)
+```
+
+```{r}
+#|echo: false
+
+# frekvenca redkejšega alela na osi x, barva je država
+ggplot(frek_skupine, aes(x = maf, fill = drzava)) +
+  # histogram: razredi širine 0,025 od 0 do 0,5
+  geom_histogram(breaks = seq(0, 0.5, 0.025), colour = "white") +
+  # vsaka skupina na svoji plošči, v našem vrstnem redu (otoka, nato celina)
+  facet_wrap(~ factor(popn, levels = skupine), ncol = 1) +
+  # barve držav
+  scale_fill_manual(values = barve_drzav) +
+  # imena osi in legende
+  labs(x = "Frekvenca redkejšega alela", y = "Število SNP-jev", fill = "Država") +
+  # preprost videz grafa
+  theme_minimal()
+```
+
+# Hardy-Weinbergovo ravnovesje
+## Trikotni grafi po populacijah
+
+```{r}
+#|echo: false
+
+# test HWE in trikotni graf za vsako populacijo z današnjimi vzorci
+hwe_danasnji <- gl.report.hwe(orli_danasnji, subset = "each")
+```
+
+```{r}
+#|echo: false
+
+# muzejske skupine z vsaj 5 osebki
+orli_muzejski_hwe <- gl.keep.pop(orli_muzejski, pop.list = c("GL_His", "NO_His"), recalc = TRUE)
+
+# test HWE za vsako od njih (plot.out = FALSE: grafa ne rišemo)
+hwe_muzejski <- gl.report.hwe(orli_muzejski_hwe, subset = "each", plot.out = FALSE)
+```
+
+```{r}
+#|echo: false
+
+# obe tabeli značilnih SNP-jev zložimo eno pod drugo
+hwe_populacije <- bind_rows(hwe_danasnji, hwe_muzejski)
+
+# preštejemo značilne SNP-je po populacijah
+count(hwe_populacije, Population)
+```
+
+# Wahlundov učinek: vsi orli skupaj
+
+```{r}
+#|echo: false
+
+# test HWE in trikotni graf za vse orle skupaj
+hwe_vsi <- gl.report.hwe(orli10, subset = "all")
+
+# koliko SNP-jev značilno odstopa
+nrow(hwe_vsi)
+```
+
+## Sumljivi SNP-ji: presežek heterozigotov v več populacijah
+
+```{r}
+#|echo: false
+
+# v koliko populacijah odstopa vsak SNP
+odstopanja <- count(hwe_populacije, Locus)
+
+# koliko SNP-jev odstopa v 1, 2, 3 ... populacijah
+count(odstopanja, n)
+```
+
+```{r}
+#|echo: false
+
+# frekvenca alela iz števila genotipov: (2 × AA + AB) / (2 × N)
+p <- (2 * hwe_populacije$Hom_1 + hwe_populacije$Het) / (2 * hwe_populacije$N)
+
+# pričakovano število heterozigotov pri HWE
+hwe_populacije$Het_pricakovano <- 2 * p * (1 - p) * hwe_populacije$N
+
+# TRUE, če je heterozigotov več, kot jih pričakujemo
+hwe_populacije$presezek <- hwe_populacije$Het > hwe_populacije$Het_pricakovano
+
+# koliko odstopanj je s presežkom in koliko s primanjkljajem heterozigotov
+count(hwe_populacije, presezek)
+```
+
+```{r}
+#|echo: false
+
+# samo odstopanja s presežkom heterozigotov
+presezki <- filter(hwe_populacije, presezek)
+
+# v koliko populacijah ima vsak SNP presežek
+presezki_snp <- count(presezki, Locus)
+
+# imena SNP-jev s presežkom v vsaj dveh populacijah
+sumljivi <- presezki_snp$Locus[presezki_snp$n >= 2]
+length(sumljivi)
+```
+
+```{r}
+#|echo: false
+
+# genotipi treh takih SNP-jev po populacijah
+select(filter(hwe_populacije, Locus %in% sumljivi[1:3]), Population, Locus, Hom_1, Het, Hom_2, N)
+```
+
+```{r}
+#|echo: false
+
+# odstranimo sumljive SNP-je
+orli10 <- gl.drop.loc(orli10, loc.list = sumljivi)
+
+# koliko SNP-jev ostane
+nLoc(orli10)
+```
+
+```{r}
+#|echo: false
+
+# objekta z današnjimi in muzejskimi vzorci na novo, iz očiščenega nabora
+orli_danasnji <- gl.keep.pop(orli10, pop.list = skupine_danasnji, recalc = TRUE)
+orli_muzejski <- gl.keep.pop(orli10, pop.list = skupine_muzejski, recalc = TRUE)
+```
+
+# Heterozigotnost in FIS
+
+```{r}
+#|echo: false
+
+# heterozigotnost za vse skupine (grafa ne rišemo)
+heterozigotnost <- gl.report.heterozygosity(orli10, plot.display = FALSE)
+```
+
+```{r}
+#|echo: false
+
+# barve skupin po državah, v vrstnem redu popNames()
+barve_danasnji <- barve_drzav[str_sub(popNames(orli_danasnji), 1, 2)]
+
+# graf za današnje vzorce
+# (verbose = 1: pri verbose = 0 dartR grafa ne nariše; results: hide skrije izpis o poteku)
+gl.report.heterozygosity(orli_danasnji, plot.colors.pop = barve_danasnji, verbose = 1)
+```
+
+```{r}
+#|echo: false
+
+# izberemo stolpce, ki jih potrebujemo
+het_tabela <- select(heterozigotnost, pop, n.Ind, polyLoc, monoLoc, Ho, He, uHe, FIS)
+
+# vrstice uredimo v našem vrstnem redu (otoka, nato celina)
+het_tabela <- het_tabela[skupine, ]
+
+# izpišemo tabelo
+knitr::kable(het_tabela, digits = 3, row.names = FALSE, format.args = list(decimal.mark = ","),
+             caption = "Heterozigotnost po skupinah (9.938 SNP-jev brez paralogov).")
+```
+
+# Heterozigotnost po osebkih
+
+```{r}
+#|echo: false
+
+# opažena heterozigotnost za vsak osebek (grafa ne rišemo)
+het_osebki <- gl.report.heterozygosity(orli10, method = "ind", plot.display = FALSE)
+```
+
+```{r}
+#|echo: false
+
+# tabela osebkov: ime in Ho
+het_ind <- tibble(osebek = het_osebki$ind.name, Ho = het_osebki$Ho)
+
+# skupina vsakega osebka (poiščemo ga po imenu v objektu orli10)
+het_ind$skupina <- as.character(pop(orli10))[match(het_ind$osebek, indNames(orli10))]
+
+# država je prvi dve črki imena skupine
+het_ind$drzava <- str_sub(het_ind$skupina, 1, 2)
+```
+
+```{r}
+#|echo: false
+
+# Ho osebka na osi x, barva je država
+ggplot(het_ind, aes(x = Ho, fill = drzava)) +
+  # histogram: razredi širine 0,01
+  geom_histogram(binwidth = 0.01, colour = "white") +
+  # barve držav
+  scale_fill_manual(values = barve_drzav) +
+  # število orlov je celo število: oznake na osi y samo pri 0, 2, 4 ...
+  scale_y_continuous(breaks = seq(0, 20, 2)) +
+  # imena osi in legende
+  labs(x = "Opažena heterozigotnost osebka (Ho)", y = "Število orlov", fill = "Država") +
+  # preprost videz grafa
+  theme_minimal()
+```
+
+# Kako filtri vplivajo na mere raznolikosti
+## Isti SNP-ji z filtrom MAF
+
+```{r}
+#|echo: false
+
+# preberemo .bim nabora z MAF ≥ 0,05 (ena vrstica = en SNP); vse stolpce beremo kot besedilo
+bim_maf <- read_table(file.path(nabori, "orel_qc_maf05.bim"), col_names = FALSE, col_types = cols(.default = "c"))
+
+# drugi stolpec so imena SNP-jev (kromosom:položaj)
+head(bim_maf$X2)
+```
+
+```{r}
+#|echo: false
+
+# koliko SNP-jev ima nabor z MAF ≥ 0,05
+nrow(bim_maf)
+```
+
+```{r}
+#|echo: false
+
+# imena SNP-jev brez pripone _alel (npr. 3:41430836_A -> 3:41430836)
+imena_snp <- str_remove(locNames(orli10), "_[^_]+$")
+
+# TRUE za SNP-je, ki so tudi v naboru z MAF ≥ 0,05
+v_maf <- imena_snp %in% bim_maf$X2
+
+# obdržimo samo te SNP-je
+orli10_maf <- gl.keep.loc(orli10, loc.list = locNames(orli10)[v_maf])
+
+# koliko od 9.938 SNP-jev je ostalo
+nLoc(orli10_maf)
+```
+
+## Primerjava
+
+```{r}
+#|echo: false
+
+# heterozigotnost na naboru s filtrom MAF (grafa ne rišemo)
+het_maf <- gl.report.heterozygosity(orli10_maf, plot.display = FALSE)
+
+# vrstice v našem vrstnem redu
+het_maf <- het_maf[skupine, ]
+
+# tabela: vsaka vrstica je ena skupina, brez filtra MAF in z njim
+filtri <- tibble(skupina = skupine,
+                 # opažena heterozigotnost
+                 Ho_brez = het_tabela$Ho,
+                 Ho_maf = het_maf$Ho,
+                 # nepristranska pričakovana heterozigotnost
+                 uHe_brez = het_tabela$uHe,
+                 uHe_maf = het_maf$uHe,
+                 # koeficient FIS
+                 FIS_brez = het_tabela$FIS,
+                 FIS_maf = het_maf$FIS,
+                 # vsota uHe čez vse SNP-je = povprečje × število SNP-jev
+                 vsota_brez = het_tabela$uHe * nLoc(orli10),
+                 vsota_maf = het_maf$uHe * nLoc(orli10_maf))
+
+# sprememba povprečne uHe in vsote v odstotkih
+filtri$uHe_sprememba <- 100 * (filtri$uHe_maf / filtri$uHe_brez - 1)
+filtri$vsota_sprememba <- 100 * (filtri$vsota_maf / filtri$vsota_brez - 1)
+
+# izpišemo tabelo
+knitr::kable(filtri, digits = 3, format.args = list(decimal.mark = ",", big.mark = "."),
+             caption = "Ho, uHe in FIS brez filtra MAF (orel_qc) in z njim (orel_qc_maf05); vsota uHe čez SNP-je; sprememba v %.")
+```
+
+```{r}
+#|echo: false
+
+# 7 skupin × 2 nabora × 2 meri = 28 vrstic
+filtri_graf <- tibble(
+  # imena skupin ponovimo 4-krat
+  skupina = rep(skupine, times = 4),
+  # nabor: najprej 7 vrstic brez filtra, nato 7 s filtrom; vse skupaj dvakrat (za obe meri)
+  nabor = rep(c("orel_qc", "orel_qc_maf05", "orel_qc", "orel_qc_maf05"), each = 7),
+  # mera: prvih 14 vrstic povprečje, drugih 14 vsota
+  mera = rep(c("Povprečna uHe na SNP", "Vsota uHe čez SNP-je"), each = 14),
+  # vrednosti v istem vrstnem redu
+  vrednost = c(filtri$uHe_brez, filtri$uHe_maf, filtri$vsota_brez, filtri$vsota_maf))
+
+# država je prvi dve črki imena skupine
+filtri_graf$drzava <- str_sub(filtri_graf$skupina, 1, 2)
+```
+
+```{r}
+#|echo: false
+
+# skupina na osi x, vrednost na osi y; barva je država, svetlost nabor
+ggplot(filtri_graf, aes(x = skupina, y = vrednost, fill = drzava, alpha = nabor)) +
+  # stolpca za oba nabora drug ob drugem
+  geom_col(position = "dodge") +
+  # zgoraj povprečje, spodaj vsota; vsak graf ima svojo os y
+  facet_wrap(~ mera, ncol = 1, scales = "free_y") +
+  # vrstni red skupin na osi x
+  scale_x_discrete(limits = skupine) +
+  # barve držav
+  scale_fill_manual(values = barve_drzav) +
+  # nabor brez filtra temen, nabor s filtrom svetel
+  scale_alpha_manual(values = c(orel_qc = 1, orel_qc_maf05 = 0.4)) +
+  # imena osi in legend
+  labs(x = NULL, y = NULL, fill = "Država", alpha = "Nabor") +
+  # preprost videz grafa
+  theme_minimal()
+```
+
+# Bogastvo alelov in rarefakcija
+
+```{r}
+#|echo: false
+
+# tabela osebkov in njihovih skupin
+osebki <- tibble(iid = indNames(orli10), skupina = as.character(pop(orli10)))
+
+# začetek generatorja naključnih števil
+set.seed(2026)
+
+# iz vsake skupine naključno izberemo 4 osebke
+izbrani <- slice_sample(group_by(osebki, skupina), n = 4)
+
+# preverimo: 7 skupin × 4 osebki
+count(izbrani, skupina)
+```
+
+```{r}
+#|echo: false
+
+# obdržimo samo izbrane osebke
+orli_4 <- gl.keep.ind(orli10, ind.list = izbrani$iid, recalc = TRUE)
+
+# heterozigotnost na enako velikih skupinah (grafa ne rišemo)
+het_4 <- gl.report.heterozygosity(orli_4, plot.display = FALSE)
+
+# bogastvo alelov: 1 + delež polimorfnih SNP-jev
+het_4$bogastvo_alelov <- 1 + het_4$polyLoc / het_4$n.Loc
+
+# vrstice v našem vrstnem redu (vrednosti so v grafu spodaj in v tabeli v @sec-e4-casovno)
+bogastvo <- het_4[skupine, c("pop", "polyLoc", "bogastvo_alelov")]
+```
+
+```{r}
+#|echo: false
+
+# država je prvi dve črki imena skupine
+bogastvo$drzava <- str_sub(bogastvo$pop, 1, 2)
+
+# skupina na osi x, bogastvo alelov na osi y, barva po državi
+ggplot(bogastvo, aes(x = pop, y = bogastvo_alelov, fill = drzava)) +
+  # en stolpec za vsako skupino
+  geom_col() +
+  # vrstni red skupin na osi x
+  scale_x_discrete(limits = skupine) +
+  # barve držav
+  scale_fill_manual(values = barve_drzav) +
+  # os y začnemo pri 1 (najmanjša možna vrednost: en alel)
+  coord_cartesian(ylim = c(1, 2)) +
+  # imena osi in legende
+  labs(x = NULL, y = "Bogastvo alelov (4 osebki)", fill = "Država") +
+  # preprost videz grafa
+  theme_minimal()
+```
+
+# Muzejski proti današnjim
+
+```{r}
+#|echo: false
+
+# povežemo tabeli heterozigotnosti in bogastva alelov prek imena skupine
+casovno <- left_join(het_tabela, bogastvo, by = "pop")
+
+# država in obdobje iz imena skupine
+casovno$drzava <- str_sub(casovno$pop, 1, 2)
+casovno$obdobje <- ifelse(str_ends(casovno$pop, "His"), "muzejski", "današnji")
+
+# obdržimo samo države, ki imajo obe obdobji (GL, NO, DK)
+casovno <- filter(casovno, drzava %in% c("GL", "NO", "DK"))
+
+# izpišemo primerjavo
+knitr::kable(select(casovno, drzava, obdobje, n.Ind, uHe, bogastvo_alelov), digits = 3,
+             format.args = list(decimal.mark = ","),
+             caption = "Raznolikost muzejskih in današnjih vzorcev iste države.")
+```
+
+# SFS, π, Wattersonova θ in Tajima D
+## Spekter frekvenc alelov (SFS)
+
+```{r}
+#|echo: false
+
+# obdržimo samo današnje islandske orle
+islandija <- gl.keep.pop(orli10, pop.list = "IS_Con", recalc = TRUE)
+
+# obdržimo samo SNP-je, kjer imajo genotip vsi osebki
+islandija <- gl.filter.callrate(islandija, method = "loc", threshold = 1, recalc = TRUE, plot.display = FALSE)
+
+# število osebkov in SNP-jev
+nInd(islandija)
+nLoc(islandija)
+```
+
+```{r}
+#|echo: false
+
+# zložen SFS: število SNP-jev z 0, 1, 2 ... 25 kopijami redkejšega alela (grafa ne rišemo)
+sfs <- gl.sfs(islandija, plot.out = FALSE)
+sfs
+```
+
+## Primerjava z nevtralnim pričakovanjem
+```{r}
+#|echo: false
+
+# število kopij v vzorcu: 25 osebkov × 2
+kopije <- 2 * nInd(islandija)
+
+# tabela SFS brez monomorfnih SNP-jev (d0): število kopij redkejšega alela in število SNP-jev
+sfs_tabela <- tibble(kopij = 1:(kopije / 2), snp = sfs[-1])
+
+# S: število segregacijskih (variabilnih) mest
+S <- sum(sfs_tabela$snp)
+S
+```
+
+```{r}
+#|echo: false
+
+# pričakovani zložen SFS pri nevtralni populaciji: 1/i + 1/(2n − i)
+sfs_tabela$utez <- 1 / sfs_tabela$kopij + 1 / (kopije - sfs_tabela$kopij)
+
+# pri i = n sta oba člena isti razred, zato ga štejemo samo enkrat
+sfs_tabela$utez[sfs_tabela$kopij == kopije / 2] <- 1 / (kopije / 2)
+
+# uteži pretvorimo v število SNP-jev: vsota pričakovanih = S
+sfs_tabela$pricakovano <- S * sfs_tabela$utez / sum(sfs_tabela$utez)
+```
+
+```{r}
+#|echo: false
+
+# število kopij redkejšega alela na osi x, število SNP-jev na osi y
+ggplot(sfs_tabela, aes(x = kopij)) +
+  # opaženi SFS
+  geom_col(aes(y = snp), fill = "#0072B2") +
+  # pričakovani SFS: rdeča črta s točkami
+  geom_line(aes(y = pricakovano), colour = "#C62828") +
+  geom_point(aes(y = pricakovano), colour = "#C62828") +
+  # imena osi
+  labs(x = "Število kopij redkejšega alela (od 50)", y = "Število SNP-jev") +
+  # preprost videz grafa
+  theme_minimal()
+```
+
+## Nukleotidna raznolikost (π) in Wattersonova θ
+
+```{r}
+#|echo: false
+
+# prispevek enega SNP-ja z i kopijami redkejšega alela k π
+sfs_tabela$prispevek <- 2 * sfs_tabela$kopij * (kopije - sfs_tabela$kopij) / (kopije * (kopije - 1))
+
+# π na naboru: vsota prispevkov vseh SNP-jev
+pi_nabor <- sum(sfs_tabela$snp * sfs_tabela$prispevek)
+pi_nabor
+```
+
+```{r}
+#|echo: false
+
+# a1 = 1 + 1/2 + 1/3 + ... + 1/(2n − 1)
+a1 <- sum(1 / (1:(kopije - 1)))
+
+# Wattersonova θ na naboru
+theta_W <- S / a1
+theta_W
+```
+
+## Tajima D
+
+### Konstante
+
+```{r}
+#|echo: false
+
+# a2 = 1 + 1/2² + 1/3² + ... + 1/(2n − 1)²
+a2 <- sum(1 / (1:(kopije - 1))^2)
+
+# konstante iz Tajima (1989)
+b1 <- (kopije + 1) / (3 * (kopije - 1))
+b2 <- 2 * (kopije^2 + kopije + 3) / (9 * kopije * (kopije - 1))
+c1 <- b1 - 1 / a1
+c2 <- b2 - (kopije + 2) / (a1 * kopije) + a2 / a1^2
+e1 <- c1 / a1
+e2 <- c2 / (a1^2 + a2)
+```
+
+```{r}
+#|echo: false
+
+# razlika med π in θW
+razlika <- pi_nabor - theta_W
+razlika
+
+# standardni odklon razlike
+sd_razlike <- sqrt(e1 * S + e2 * S * (S - 1))
+sd_razlike
+
+# Tajima D za današnje islandske orle
+D <- razlika / sd_razlike
+D
+```
+
+# Shranimo rezultate
+
+```{r}
+#|echo: false
+
+# heterozigotnost po skupinah
+write_csv(het_tabela, "rezultati/heterozigotnost.csv")
+
+# heterozigotnost po osebkih
+write_csv(het_ind, "rezultati/heterozigotnost_osebki.csv")
+
+# bogastvo alelov
+write_csv(bogastvo, "rezultati/bogastvo_alelov.csv")
+
+# SNP-ji, ki značilno odstopajo od HWE po populacijah
+write_csv(hwe_populacije, "rezultati/hwe_populacije.csv")
+
+# SFS za Islandijo
+write_csv(sfs_tabela, "rezultati/sfs_IS_Con.csv")
+```
+
+
+
+
+
+
+
+
+
