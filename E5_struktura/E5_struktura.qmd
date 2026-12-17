@@ -1,0 +1,1181 @@
+---
+title: "E5_struktura"
+format: html
+editor: visual
+---
+
+# Paketi
+
+```{r}
+#|echo: false
+
+install.packages(c("geosphere","scatterpie","rnaturalearth","rnaturalearthdata","sf","patchwork"))
+install.packages(c("sf","expm","iterpc","s2"))
+
+install.packages("BiocManager")
+install.packages("directlabels")
+BiocManager::install("LEA", force = TRUE)
+```
+
+```{r}
+#|echo: false
+
+# naložimo paket tidyverse (branje tabel, urejanje podatkov in grafi)
+library(tidyverse)
+
+# naložimo pakete dartR (dartR.base, dartR.popgen ...) in adegenet
+library(dartRverse)
+
+# snmf
+library(LEA)
+
+# zemljevid in tortni diagrami
+library(sf)
+library(rnaturalearth)
+library(scatterpie)
+
+# več grafov na eni sliki
+library(patchwork)
+
+# funkcije dartR naj ne izpisujejo sporočil o poteku
+gl.set.verbosity(0)
+```
+
+```{r}
+#|echo: false
+
+# mapa s programoma PLINK in metapodatki iz vaje 3
+podatki3 <- "../E3_plink/podatki"
+
+# mapa z nabori iz vaje 3
+nabori <- "../E3_plink/rezultati"
+```
+
+```{r}
+#|echo: false
+
+# ustvarimo mapo rezultati za to vajo
+dir.create("rezultati", showWarnings = FALSE)
+
+# na Windows imajo programi končnico .exe, na macOS in Linuxu je nimajo
+exe <- ifelse(.Platform$OS.type == "windows", ".exe", "")
+
+# polne poti do programov PLINK 2, PLINK 1.9 in STRUCTURE
+plink2_pot <- normalizePath(file.path(podatki3, paste0("plink2", exe)))
+plink_pot <- normalizePath(file.path(podatki3, paste0("plink", exe)))
+structure_pot <- normalizePath(file.path("podatki", paste0("structure", exe)))
+```
+
+## Barve in metapodatki
+
+```{r}
+#|echo: false
+
+# vsaki državi določimo barvo (enako kot v vajah 3 in 4)
+barve_drzav <- c(
+  # Islandija (otok)
+  IS = "#0072B2",
+  # Grenlandija (otok)
+  GL = "#009E73",
+  # Norveška (celina)
+  NO = "#D55E00",
+  # Danska (celina)
+  DK = "#E69F00",
+  # Estonija (celina)
+  ES = "#CC79A7",
+  # Turčija (1 muzejski vzorec)
+  TU = "#7F7F7F")
+```
+
+```{r}
+#|echo: false
+
+# preberemo metapodatke
+metapodatki <- read_csv(file.path(podatki3, "eagle_metadata.csv"), show_col_types = FALSE)
+
+# obdržimo samo stolpce, ki jih potrebujemo
+metapodatki <- select(metapodatki, osebek = vcf_id, skupina, drzava = CO, otok_celina, obdobje = Time, lat, lon)
+
+# prve vrstice
+head(metapodatki)
+```
+
+# Sorodniki in filtriranje LD
+
+## Zakaj odstranimo sorodnike
+
+```{r}
+#|echo: false
+
+# odstranimo sorodnike 1. stopnje (KING > 0,177)
+system2(plink2_pot, c(
+  # vhodni nabor iz vaje 3 (po filtru MAF)
+  "--bfile", file.path(nabori, "orel_qc_maf05"),
+  # kromosomi orla
+  "--chr-set", "26",
+  # meja za sorodnike 1. stopnje
+  "--king-cutoff", "0.177",
+  # zapišemo nov nabor
+  "--make-bed",
+  "--out", "rezultati/orel_brez_sorodnikov"),
+  stdout = FALSE)
+
+# kateri osebki so bili odstranjeni
+read_tsv("rezultati/orel_brez_sorodnikov.king.cutoff.out.id", show_col_types = FALSE)
+```
+
+```{r}
+#|echo: false
+
+# nabor brez sorodnikov, samo SNP-ji po filtriranju LD
+system2(plink2_pot, c(
+  "--bfile", "rezultati/orel_brez_sorodnikov",
+  "--chr-set", "26",
+  # obdržimo SNP-je s seznama iz vaje 3
+  "--extract", file.path(nabori, "orel_3_ld02.prune.in"),
+  "--make-bed",
+  "--out", "rezultati/orel_struktura"),
+  stdout = FALSE)
+
+# enako, a s sorodniki (samo za primerjavo)
+system2(plink2_pot, c(
+  "--bfile", file.path(nabori, "orel_qc_maf05"),
+  "--chr-set", "26",
+  "--extract", file.path(nabori, "orel_3_ld02.prune.in"),
+  "--make-bed",
+  "--out", "rezultati/orel_s_sorodniki"),
+  stdout = FALSE)
+
+```
+
+```{r}
+#|echo: false
+
+# število osebkov (vrstice .fam) in SNP-jev (vrstice .bim)
+length(readLines("rezultati/orel_struktura.fam"))
+length(readLines("rezultati/orel_struktura.bim"))
+```
+
+# Uvoz v dartR
+
+```{r}
+#|echo: false
+
+# izvoz v .raw (število kopij alela 0, 1, 2)
+system2(plink2_pot, c(
+  "--bfile", "rezultati/orel_struktura",
+  "--chr-set", "26",
+  "--export", "A", "spaces",
+  "--out", "rezultati/orel_struktura"),
+  stdout = FALSE)
+```
+
+```{r}
+#|echo: false
+
+# preberemo .raw v objekt genlight
+orli <- read.PLINK("rezultati/orel_struktura.raw", quiet = TRUE)
+
+# povzetek
+orli
+```
+
+```{r}
+#|echo: false
+
+# začetek generatorja naključnih števil (vsi dobimo iste SNP-je)
+set.seed(2026)
+
+# naključno izberemo 10.000 SNP-jev
+orli10 <- gl.subsample.loc(orli, n = 10000, replace = FALSE)
+
+# preverimo in dopolnimo objekt za dartR
+orli10 <- gl.compliance.check(orli10)
+```
+
+```{r}
+#|echo: false
+
+# skupine z vsaj 4 osebki; države od zahoda proti vzhodu, v vsaki najprej muzejski, nato današnji
+skupine <- c("GL_His", "GL_Con", "IS_Con", "NO_His", "NO_Con", "DK_His", "DK_Con")
+
+# objekt samo s temi skupinami
+orli7 <- gl.keep.pop(orli10, pop.list = skupine, recalc = TRUE)
+
+# današnje skupine (za IBD), z Estonijo
+orli_danasnji <- gl.keep.pop(orli10, pop.list = c("IS_Con", "GL_Con", "NO_Con", "DK_Con", "ES_Con"), recalc = TRUE)
+```
+
+# FST
+
+## Parni FST
+
+```{r}
+#|echo: false
+
+# parni F_ST in 100 ponovitev bootstrap (~1 min)
+fst <- gl.fst.pop(orli7, nboots = 100)
+
+# matrika F_ST (spodnji trikotnik)
+round(fst$Fsts, 3)
+```
+
+```{r}
+#|echo: false
+
+# matriko spremenimo v tabelo: ena vrstica = en par populacij
+fst_tabela <- as.data.frame(as.table(fst$Fsts))
+
+# poimenujemo stolpce
+names(fst_tabela) <- c("pop1", "pop2", "fst")
+
+# obdržimo samo izpolnjena polja (spodnji trikotnik); zgornji trikotnik in diagonala sta prazna (NA)
+fst_tabela <- filter(fst_tabela, !is.na(fst))
+
+# imena kot besedilo
+fst_tabela$pop1 <- as.character(fst_tabela$pop1)
+fst_tabela$pop2 <- as.character(fst_tabela$pop2)
+
+# dartR ima skupine v drugem vrstnem redu kot mi: v vsakem paru naj bo v vrstici (pop1) skupina, ki je v našem
+# vrstnem redu kasneje, sicer bi par pristal v zgornjem trikotniku
+zamenjaj <- match(fst_tabela$pop1, skupine) < match(fst_tabela$pop2, skupine)
+prva <- fst_tabela$pop1
+fst_tabela$pop1[zamenjaj] <- fst_tabela$pop2[zamenjaj]
+fst_tabela$pop2[zamenjaj] <- prva[zamenjaj]
+
+# populacije v našem vrstnem redu (od zahoda proti vzhodu, muzejski pred današnjimi)
+fst_tabela$pop1 <- factor(fst_tabela$pop1, levels = skupine)
+fst_tabela$pop2 <- factor(fst_tabela$pop2, levels = skupine)
+```
+
+```{r}
+#|echo: false
+
+# toplotna karta spodnjega trikotnika: vsak kvadrat je en par, barva je F_ST
+ggplot(fst_tabela, aes(x = pop2, y = pop1, fill = fst)) +
+  geom_tile(colour = "white", linewidth = 1) +
+  # vrednost v kvadratu: bela na temnih, črna na svetlih poljih
+  geom_text(aes(label = sprintf("%.3f", fst), colour = fst > 0.15), size = 3.5, fontface = "bold", show.legend = FALSE) +
+  scale_colour_manual(values = c("black", "white")) +
+  scale_fill_gradient(low = "#F7FBFF", high = "#08519C") +
+  # prva skupina zgoraj, kot v matriki
+  scale_y_discrete(limits = rev) +
+  labs(x = NULL, y = NULL, fill = expression(F[ST])) +
+  theme_minimal() +
+  theme(panel.grid = element_blank(), axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+# Globalni FST in Wahlundov učinek
+
+```{r}
+#|echo: false
+
+# osnovne statistike za današnje populacije
+osnovne <- utils.basic.stats(orli_danasnji)
+
+# povprečje H_O in H_S vsake populacije čez SNP-je (vrstice so SNP-ji, stolpci populacije)
+round(colMeans(osnovne$Ho, na.rm = TRUE), 3)
+```
+
+```{r}
+#|echo: false
+
+round(colMeans(osnovne$Hs, na.rm = TRUE), 3)
+```
+
+```{r}
+#|echo: false
+
+# povzetek čez populacije in SNP-je
+osnovne$overall
+```
+
+```{r}
+#|echo: false
+
+# H_O, H_S in H_T iz izpisa ([[ ]] vzame samo številko, brez imena)
+Ho <- osnovne$overall[["Ho"]]
+Hs <- osnovne$overall[["Hs"]]
+Ht <- osnovne$overall[["Ht"]]
+
+# F-statistika
+Fis <- 1 - Ho / Hs
+Fst <- 1 - Hs / Ht
+Fit <- 1 - Ho / Ht
+
+# leva in desna stran enačbe (1 - F_IT) = (1 - F_IS)(1 - F_ST)
+leva_stran <- 1 - Fit
+desna_stran <- (1 - Fis) * (1 - Fst)
+
+# vse vrednosti v eni vrstici, zaokrožene na 4 decimalke; imena v narekovajih so lahko cele formule
+round(c("F_IS" = Fis, "F_ST" = Fst, "F_IT" = Fit,
+        "1 - F_IT" = leva_stran, "(1 - F_IS)(1 - F_ST)" = desna_stran), 4)
+```
+
+# PCA
+
+## PCA s PLINK-om
+
+```{r}
+#|echo: false
+
+# PCA na naboru brez sorodnikov (glavni rezultat)
+system2(plink2_pot, c("--bfile", "rezultati/orel_struktura", "--chr-set", "26",
+  "--pca", "10", "--out", "rezultati/pca_brez_sorodnikov"), stdout = FALSE)
+
+# PCA na naboru s sorodniki (samo za primerjavo)
+system2(plink2_pot, c("--bfile", "rezultati/orel_s_sorodniki", "--chr-set", "26",
+  "--pca", "10", "--out", "rezultati/pca_s_sorodniki"), stdout = FALSE)
+```
+
+```{r}
+#|echo: false
+
+# lastne vrednosti prvih 10 osi
+lastne <- scan("rezultati/pca_brez_sorodnikov.eigenval", quiet = TRUE)
+
+# delež vsake osi v odstotkih
+round(100 * lastne / sum(lastne), 1)
+```
+
+```{r}
+#|echo: false
+
+# koordinate osebkov; država in obdobje iz skupine
+pca_plink <- read_tsv("rezultati/pca_brez_sorodnikov.eigenvec", show_col_types = FALSE)
+pca_plink$drzava <- substr(pca_plink$`#FID`, 1, 2)
+pca_plink$obdobje <- substr(pca_plink$`#FID`, 4, 6)
+```
+
+```{r}
+#|echo: false
+
+# PC1 na osi x, PC2 na osi y; barva je država, oblika obdobje
+ggplot(pca_plink, aes(x = PC1, y = PC2, colour = drzava, shape = obdobje)) +
+  geom_point(size = 2.5) +
+  scale_colour_manual(values = barve_drzav) +
+  scale_shape_manual(values = c(Con = 16, His = 17)) +
+  labs(colour = "Država", shape = "Obdobje") +
+  theme_bw()
+```
+
+### 3. in 4. os
+
+```{r}
+#|echo: false
+
+# 1. os proti 3. osi
+graf_pc3 <- ggplot(pca_plink, aes(x = PC1, y = PC3, colour = drzava, shape = obdobje)) +
+  geom_point(size = 2.5) +
+  scale_colour_manual(values = barve_drzav) +
+  scale_shape_manual(values = c(Con = 16, His = 17)) +
+  labs(colour = "Država", shape = "Obdobje") +
+  theme_bw()
+
+# 1. os proti 4. osi
+graf_pc4 <- ggplot(pca_plink, aes(x = PC1, y = PC4, colour = drzava, shape = obdobje)) +
+  geom_point(size = 2.5) +
+  scale_colour_manual(values = barve_drzav) +
+  scale_shape_manual(values = c(Con = 16, His = 17)) +
+  labs(colour = "Država", shape = "Obdobje") +
+  theme_bw()
+
+# oba grafa drug ob drugem, s skupno legendo
+graf_pc3 + graf_pc4 + plot_layout(guides = "collect")
+```
+
+## PCA s sorodniki in brez njih
+
+```{r}
+#|echo: false
+
+# preberemo koordinate osebkov na glavnih komponentah
+pca_s <- read_tsv("rezultati/pca_s_sorodniki.eigenvec", show_col_types = FALSE)
+pca_brez <- read_tsv("rezultati/pca_brez_sorodnikov.eigenvec", show_col_types = FALSE)
+
+# dodamo stolpec z imenom nabora in obe tabeli zložimo eno pod drugo
+pca_s$nabor <- "s sorodniki (83 orlov)"
+pca_brez$nabor <- "brez sorodnikov (80 orlov)"
+pca_oba <- bind_rows(pca_s, pca_brez)
+
+# vrstni red plošč: najprej s sorodniki
+pca_oba$nabor <- factor(pca_oba$nabor, levels = c("s sorodniki (83 orlov)", "brez sorodnikov (80 orlov)"))
+
+# država je prvi dve črki skupine (#FID)
+pca_oba$drzava <- substr(pca_oba$`#FID`, 1, 2)
+
+# označimo osebke iz sorodnih parov
+sorodni_osebki <- c("BB34", "BB40", "DK12", "DK13", "DK16", "DK17")
+pca_oba$sorodnik <- pca_oba$IID %in% sorodni_osebki
+```
+
+```{r}
+#|echo: false
+
+# PC1 na osi x, PC2 na osi y, barva je država
+ggplot(pca_oba, aes(x = PC1, y = PC2, colour = drzava)) +
+  geom_point(size = 2) +
+  # sorodnike obkrožimo
+  geom_point(data = filter(pca_oba, sorodnik), shape = 21, size = 4, colour = "black") +
+  facet_wrap(~ nabor) +
+  scale_colour_manual(values = barve_drzav) +
+  labs(colour = "Država") +
+  theme_bw()
+```
+
+## PCA z dartR
+
+```{r}
+#|echo: false
+
+# PCoA na 10.000 SNP-jih (izriše grafa lastnih vrednosti)
+pca <- gl.pcoa(orli10, verbose = 1)
+```
+
+```{r}
+#|echo: false
+
+# graf prve in druge osi, barva po skupini (funkcija graf izriše sama)
+graf_pca <- gl.pcoa.plot(pca, orli10, xaxis = 1, yaxis = 2, verbose = 1)
+```
+
+# MDS
+
+```{r}
+#|echo: false
+
+# MDS s PLINK 1.9: --cluster izračuna razdalje IBS, --mds-plot 4 jih prikaže v 4 dimenzijah
+system2(plink_pot, c(
+  "--bfile", "rezultati/orel_struktura",
+  "--chr-set", "26",
+  "--cluster",
+  "--mds-plot", "4",
+  "--out", "rezultati/orel_mds"),
+  stdout = FALSE)
+
+# preberemo koordinate (stolpci so ločeni s presledki)
+mds <- read_table("rezultati/orel_mds.mds", show_col_types = FALSE)
+mds$drzava <- substr(mds$FID, 1, 2)
+```
+
+```{r}
+#|echo: false
+
+# prvi dve dimenziji MDS, barva je država
+ggplot(mds, aes(x = C1, y = C2, colour = drzava)) +
+  geom_point(size = 2.5) +
+  scale_colour_manual(values = barve_drzav) +
+  labs(colour = "Država") +
+  theme_bw()
+```
+
+```{r}
+#|echo: false
+
+# korelacija 1. dimenzije MDS s 1. osjo PCA (osebki so v istem vrstnem redu)
+cor(mds$C1, pca_plink$PC1)
+```
+
+# Drevo NJ
+
+```{r}
+#|echo: false
+# drevo NJ iz razdalj med populacijami
+drevo <- gl.tree.nj(orli7, type = "phylogram")
+plot(drevo, type = "phylogram")
+```
+
+# DAPC
+
+## Koliko gruč?
+
+```{r}
+#|echo: false
+
+# iščemo 1 do 8 gruč na prvih 40 komponentah PCA; K izbere pravilo diffNgroup
+grupe <- find.clusters(orli10, n.pca = 40, max.n.clust = 8, choose.n.clust = FALSE, criterion = "diffNgroup")
+
+# izbrani K
+length(levels(grupe$grp))
+```
+
+```{r}
+#|echo: false
+
+# BIC za vsak K
+bic <- data.frame(K = 1:8, BIC = grupe$Kstat)
+
+ggplot(bic, aes(x = K, y = BIC)) +
+  geom_line() +
+  geom_point(size = 2) +
+  scale_x_continuous(breaks = 1:8) +
+  theme_bw()
+```
+
+```{r}
+#|echo: false
+
+# primerjava najdenih gruč s skupinami
+table(skupina = pop(orli10), gruca = grupe$grp)
+```
+
+## DAPC s skupinami
+
+```{r}
+#|echo: false
+
+# DAPC na 7 skupinah, 20 komponent PCA, 3 diskriminantne osi
+dapc_orli <- dapc(orli7, n.pca = 20, n.da = 3)
+```
+
+```{r}
+#|echo: false
+
+# koordinate osebkov na diskriminantnih oseh (LD1, LD2, LD3)
+dapc_tabela <- as.data.frame(dapc_orli$ind.coord)
+
+# skupina, država in obdobje
+dapc_tabela$skupina <- as.character(pop(orli7))
+dapc_tabela$drzava <- substr(dapc_tabela$skupina, 1, 2)
+dapc_tabela$obdobje <- substr(dapc_tabela$skupina, 4, 6)
+```
+
+```{r}
+#|echo: false
+
+# LD1 na osi x, LD2 na osi y; barva je država, oblika obdobje
+graf_dapc <- ggplot(dapc_tabela, aes(x = LD1, y = LD2, colour = drzava, shape = obdobje)) +
+  geom_point(size = 2.5) +
+  # elipsa okoli vsake skupine
+  stat_ellipse(aes(group = skupina), linewidth = 0.4) +
+  scale_colour_manual(values = barve_drzav) +
+  scale_shape_manual(values = c(Con = 16, His = 17)) +
+  labs(colour = "Država", shape = "Obdobje") +
+  theme_bw()
+```
+
+```{r}
+#|echo: false
+
+# lastne vrednosti diskriminantnih osi, preračunane v odstotke
+lastne <- data.frame(os = paste0("LD", seq_along(dapc_orli$eig)),
+                     odstotek = 100 * dapc_orli$eig / sum(dapc_orli$eig))
+
+# stolpec za vsako os; prvi dve (narisani zgoraj) sta temnejši
+graf_lastne <- ggplot(lastne, aes(x = os, y = odstotek, fill = os %in% c("LD1", "LD2"))) +
+  geom_col() +
+  scale_fill_manual(values = c(`TRUE` = "#2c7bb6", `FALSE` = "#aec3d4"), guide = "none") +
+  labs(x = "Diskriminantna os", y = "% razlik med skupinami") +
+  theme_bw()
+```
+
+```{r}
+#|echo: false
+
+# verjetnosti pripadnosti: vrstica je osebek, stolpec skupina
+pripadnost <- as.data.frame(dapc_orli$posterior)
+
+# ime osebka in skupina, iz katere res izvira
+pripadnost$osebek <- rownames(pripadnost)
+pripadnost$skupina <- as.character(pop(orli7))
+
+# v dolgo obliko: ena vrstica za vsak par osebek–skupina
+pripadnost_dolga <- pivot_longer(pripadnost, cols = -c(osebek, skupina), names_to = "uvrstitev", values_to = "verjetnost")
+
+# vrstni red skupin kot pri F_ST: od zahoda proti vzhodu, muzejski pred današnjimi
+vrstni_red <- skupine
+pripadnost_dolga$skupina <- factor(pripadnost_dolga$skupina, levels = vrstni_red)
+pripadnost_dolga$uvrstitev <- factor(pripadnost_dolga$uvrstitev, levels = vrstni_red)
+
+# barve skupin: današnji v barvi države, muzejski v svetlejšem odtenku
+barve_skupin <- c(GL_His = "#7FD8B9", GL_Con = "#009E73", IS_Con = "#0072B2", NO_His = "#F2A97F",
+                  NO_Con = "#D55E00", DK_His = "#F5D27F", DK_Con = "#E69F00")
+```
+
+```{r}
+#|echo: false
+
+# stolpec za vsak osebek, razdeljen po verjetnostih; okvirji so prave skupine
+graf_pripadnost <- ggplot(pripadnost_dolga, aes(x = osebek, y = verjetnost, fill = uvrstitev)) +
+  geom_col(width = 1) +
+  facet_grid(. ~ skupina, scales = "free_x", space = "free_x") +
+  scale_fill_manual(values = barve_skupin) +
+  labs(x = NULL, y = "Verjetnost pripadnosti", fill = "Uvrščen v") +
+  theme_bw() +
+  theme(axis.text.x = element_blank(), axis.ticks.x = element_blank(),
+        panel.spacing = unit(0.5, "mm"), panel.grid = element_blank(), legend.position = "bottom")
+```
+
+```{r}
+#|echo: false
+
+# zgoraj razsevni graf in lastne vrednosti, spodaj pripadnost
+(graf_dapc | graf_lastne) / graf_pripadnost +
+  plot_layout(heights = c(1.3, 1))
+```
+
+## Verjetnost pripadnosti v adegenet
+
+```{r}
+#|echo: false
+
+# vrstni red skupin v DAPC; barve skupin (barve_skupin zgoraj) uredimo enako
+levels(dapc_orli$grp)
+barve_dapc <- barve_skupin[levels(dapc_orli$grp)]
+```
+
+```{r}
+#|echo: false
+
+# vrstni red skupin; order() vrne vrstni red osebkov po teh skupinah
+skupine_dapc <- c("GL_His", "GL_Con", "IS_Con", "NO_His", "NO_Con", "DK_His", "DK_Con")
+razvrstitev <- order(factor(dapc_orli$grp, levels = skupine_dapc))
+```
+
+```{r}
+#|echo: false
+
+# stolpec za vsak osebek; lab: pod stolpcem napišemo pravo skupino
+compoplot(dapc_orli, col = barve_dapc, lab = as.character(dapc_orli$grp), show.lab = TRUE, legend = FALSE, subset = razvrstitev)
+```
+
+```{r}
+#|echo: false
+
+# mreža kvadratov: vrstice so osebki (razvrščeni po skupinah), stolpci skupine
+assignplot(dapc_orli, subset = razvrstitev)
+```
+
+```{r}
+#|echo: false
+
+# delež osebkov, ki jih DAPC pravilno uvrsti v njihovo skupino
+round(summary(dapc_orli)$assign.per.pop, 2)
+```
+
+# STRUCTURE
+
+```{r}
+#|echo: false
+
+# 1.000 naključnih SNP-jev iz 10.000
+set.seed(2026)
+orli1000 <- gl.subsample.loc(orli10, n = 1000, replace = FALSE)
+orli1000 <- gl.compliance.check(orli1000)
+```
+
+```{r}
+#|echo: false
+
+# STRUCTURE za K = 1-5, vsak K 2-krat; burnin 100 in numreps 200 sta samo za vajo (~1-2 min)
+# noadmix = FALSE: model z mešanjem (admixture model), kot ADMIXTURE
+# STRUCTURE seme vzame iz ure, zato je rezultat ob vsakem zagonu nekoliko drugačen
+# funkcija sama nariše tudi Evannove grafe; tu jih skrijemo (fig-keep: none), narišemo jih spodaj
+structure_rez <- gl.run.structure(orli1000, exec = structure_pot, k.range = 1:5, num.k.rep = 2,
+  burnin = 100, numreps = 200, noadmix = FALSE, plot.out = FALSE)
+```
+
+::: callout-important
+## Warning
+
+num.k.rep = 10 za izpit
+:::
+
+## Izbor K: Evannova metoda
+
+```{r}
+#|echo: false
+
+# Evannova metoda; funkcija sama nariše štiri grafe
+evanno <- gl.evanno(structure_rez)
+```
+
+```{r}
+#|echo: false
+
+# poravnane matrike Q za K = 2, 3 in 4 (grafa funkcija ne nariše: plot.out = FALSE)
+structure_q <- gl.plot.structure(structure_rez, K = 2:4, plot.out = FALSE)
+
+# vse tri zložimo eno pod drugo; stolpci: Label (osebek), cluster1 ..., K, orig.pop (skupina)
+structure_vse <- bind_rows(structure_q)
+
+# v dolgo obliko: ena vrstica = osebek × gruča (pri manjših K so stolpci višjih gruč prazni)
+structure_dolga <- pivot_longer(structure_vse, cols = starts_with("cluster"), names_to = "gruca", values_to = "delez",
+  values_drop_na = TRUE)
+```
+
+```{r}
+#|echo: false
+
+# države od zahoda proti vzhodu; v vsaki državi najprej muzejski, nato današnji orli
+vrstni_red_str <- c("GL_His", "GL_Con", "IS_His", "IS_Con", "NO_His", "NO_Con", "DK_His", "DK_Con", "ES_Con", "TU_His")
+
+# oznaka okvirja v dveh vrsticah (država, obdobje) in oznaka K
+structure_dolga$oznaka <- factor(sub("_", "\n", structure_dolga$orig.pop), levels = sub("_", "\n", vrstni_red_str))
+structure_dolga$K <- paste("K =", structure_dolga$K)
+
+# vrstni red osebkov znotraj skupine: po deležu 1. gruče pri K = 2
+k2 <- filter(structure_dolga, K == "K = 2", gruca == "cluster1")
+k2 <- arrange(k2, factor(orig.pop, levels = vrstni_red_str), delez)
+structure_dolga$Label <- factor(structure_dolga$Label, levels = k2$Label)
+```
+
+```{r}
+#|echo: false
+
+# povprečni delež vsake gruče v današnjih skupinah z vsaj 9 orli
+prevlada <- filter(structure_dolga, orig.pop %in% c("GL_Con", "IS_Con", "NO_Con", "DK_Con"))
+prevlada <- summarise(group_by(prevlada, K, gruca, orig.pop), delez = mean(delez), .groups = "drop")
+
+# za vsako gručo obdržimo skupino z največjim deležem; ime gruče je država (prvi dve črki)
+prevlada <- slice_max(group_by(prevlada, K, gruca), delez, n = 1, with_ties = FALSE)
+prevlada$ime_gruce <- substr(prevlada$orig.pop, 1, 2)
+
+# preverimo: vsaka gruča pri istem K mora imeti drugo ime (sicer bi imeli dve gruči isto barvo)
+prevlada[, c("K", "gruca", "orig.pop", "ime_gruce")]
+```
+
+```{r}
+#|echo: false
+
+# ime gruče dodamo k podatkom za graf
+structure_dolga <- left_join(structure_dolga, prevlada[, c("K", "gruca", "ime_gruce")], by = c("K", "gruca"))
+```
+
+```{r}
+#|echo: false
+
+# vsak osebek je en stolpec; barva gruče je barva države, ki v njej prevladuje; vrstice so K, stolpci skupine
+ggplot(structure_dolga, aes(x = Label, y = delez, fill = ime_gruce)) +
+  geom_col(width = 1) +
+  facet_grid(K ~ oznaka, scales = "free_x", space = "free_x") +
+  scale_fill_manual(values = barve_drzav, labels = c(DK = "gruča Danske", GL = "gruča Grenlandije", IS = "gruča Islandije",
+    NO = "gruča Norveške")) +
+  labs(x = NULL, y = "delež prednikov", fill = NULL) +
+  theme_minimal() +
+  theme(axis.text.x = element_blank(), panel.spacing.x = unit(0.1, "lines"), legend.position = "bottom",
+    strip.text.x = element_text(size = 8))
+```
+
+# ADMIXTURE
+
+## Napaka CV
+
+```{r}
+#|echo: false
+
+# napake CV za vse K in ponovitve
+cv <- read_tsv("podatki/admixture/cv_napake.tsv", show_col_types = FALSE)
+
+# povprečje po K
+cv_povprecje <- summarise(group_by(cv, K), CV = mean(CV))
+cv_povprecje
+```
+
+```{r}
+#|echo: false
+
+# vsaka točka je ena ponovitev, črta povezuje povprečja
+ggplot(cv, aes(x = K, y = CV)) +
+  geom_point(alpha = 0.5, size = 2) +
+  geom_line(data = cv_povprecje, colour = "firebrick") +
+  scale_x_continuous(breaks = 1:8) +
+  labs(y = "napaka CV") +
+  theme_bw()
+```
+
+## Graf ADMIXTURE
+### Poravnava ponovitev
+
+```{r}
+#|echo: false
+
+# osebki in njihove skupine (prva dva stolpca .fam)
+fam <- read_table("podatki/admixture/orel_struktura.fam", col_names = FALSE, show_col_types = FALSE)
+osebki <- data.frame(skupina = fam$X1, osebek = fam$X2)
+
+# imena datotek .Q vseh petih ponovitev za K = 2, 3 in 4
+datoteke_K2 <- list.files("podatki/admixture/ponovitve", pattern = "K2.rep", full.names = TRUE)
+datoteke_K3 <- list.files("podatki/admixture/ponovitve", pattern = "K3.rep", full.names = TRUE)
+datoteke_K4 <- list.files("podatki/admixture/ponovitve", pattern = "K4.rep", full.names = TRUE)
+
+# vseh pet ponovitev preberemo naenkrat; vsak stolpec X1, X2 ... je ena gruča
+q2 <- read_delim(datoteke_K2, delim = " ", col_names = FALSE, id = "datoteka", show_col_types = FALSE)
+q3 <- read_delim(datoteke_K3, delim = " ", col_names = FALSE, id = "datoteka", show_col_types = FALSE)
+q4 <- read_delim(datoteke_K4, delim = " ", col_names = FALSE, id = "datoteka", show_col_types = FALSE)
+```
+
+```{r}
+#|echo: false
+
+# osebki so v vsaki ponovitvi v istem vrstnem redu, zato jih ponovimo 5-krat; dodamo še K
+q2 <- bind_cols(osebki[rep(1:80, 5), ], q2, K = "K = 2")
+q3 <- bind_cols(osebki[rep(1:80, 5), ], q3, K = "K = 3")
+q4 <- bind_cols(osebki[rep(1:80, 5), ], q4, K = "K = 4")
+
+# vse zložimo skupaj; številka ponovitve je v imenu datoteke (rep1 ... rep5)
+q_pon <- bind_rows(q2, q3, q4)
+q_pon$ponovitev <- str_extract(q_pon$datoteka, "rep[0-9]")
+
+# dolga oblika: ena vrstica = osebek × gruča × ponovitev
+q_pon <- pivot_longer(q_pon, cols = starts_with("X"), names_to = "gruca", values_to = "delez", values_drop_na = TRUE)
+```
+
+```{r}
+#|echo: false
+
+# povprečni delež vsake gruče v današnjih skupinah z vsaj 9 orli, za vsak zagon posebej
+imena_pon <- filter(q_pon, skupina %in% c("GL_Con", "IS_Con", "NO_Con", "DK_Con"))
+imena_pon <- summarise(group_by(imena_pon, K, ponovitev, gruca, skupina), delez = mean(delez), .groups = "drop")
+
+# za vsako gručo obdržimo skupino z največjim deležem; ime gruče je država (prvi dve črki)
+imena_pon <- slice_max(group_by(imena_pon, K, ponovitev, gruca), delez, n = 1, with_ties = FALSE)
+imena_pon$ime_gruce <- substr(imena_pon$skupina, 1, 2)
+
+# imena gruč v vsakem zagonu; drugacna = TRUE, če se ime ponovi
+pregled <- summarise(group_by(imena_pon, K, ponovitev), imena = paste(sort(ime_gruce), collapse = " "),
+  drugacna = any(duplicated(ime_gruce)), .groups = "drop")
+pregled
+```
+
+```{r}
+#|echo: false
+
+# imena gruč in oznako drugačne rešitve dodamo k deležem
+q_pon <- left_join(q_pon, imena_pon[, c("K", "ponovitev", "gruca", "ime_gruce")], by = c("K", "ponovitev", "gruca"))
+q_pon <- left_join(q_pon, pregled[, c("K", "ponovitev", "drugacna")], by = c("K", "ponovitev"))
+
+# izpustimo drugačne rešitve
+q_pon <- filter(q_pon, !drugacna)
+
+# povprečje ponovitev za vsak osebek in gručo
+q_dolga <- summarise(group_by(q_pon, K, skupina, osebek, ime_gruce), delez = mean(delez), .groups = "drop")
+```
+
+```{r}
+#|echo: false
+
+# države od zahoda proti vzhodu; v vsaki državi najprej muzejski, nato današnji orli
+vrstni_red <- c("GL_His", "GL_Con", "IS_His", "IS_Con", "NO_His", "NO_Con", "DK_His", "DK_Con", "ES_Con", "TU_His")
+
+# delež gruče Danske pri K = 4 za vsak osebek; po njem uredimo orle znotraj skupine
+q4_urejen <- filter(q_dolga, K == "K = 4", ime_gruce == "DK")
+q4_urejen$skupina <- factor(q4_urejen$skupina, levels = vrstni_red)
+q4_urejen <- arrange(q4_urejen, skupina, delez)
+q_dolga$osebek <- factor(q_dolga$osebek, levels = q4_urejen$osebek)
+
+# oznaka okvirja v dveh vrsticah (država, obdobje), v istem vrstnem redu
+q_dolga$oznaka <- factor(sub("_", "\n", q_dolga$skupina), levels = sub("_", "\n", vrstni_red))
+```
+
+```{r}
+#|echo: false
+
+# vsak osebek je en stolpec; barva gruče je barva države, ki v njej prevladuje; vrstice so K, stolpci skupine
+ggplot(q_dolga, aes(x = osebek, y = delez, fill = ime_gruce)) +
+  geom_col(width = 1) +
+  facet_grid(K ~ oznaka, scales = "free_x", space = "free_x") +
+  scale_fill_manual(values = barve_drzav, labels = c(DK = "gruča Danske", GL = "gruča Grenlandije", IS = "gruča Islandije",
+    NO = "gruča Norveške")) +
+  labs(x = NULL, y = "delež prednikov", fill = NULL) +
+  theme_minimal() +
+  theme(axis.text.x = element_blank(), panel.spacing.x = unit(0.1, "lines"), legend.position = "bottom",
+    strip.text.x = element_text(size = 8))
+```
+
+# snmf: ADMIXTURE v R
+
+```{r}
+#|echo: false
+
+# izvoz v .ped z aleloma 1 in 2
+system2(plink_pot, c("--bfile", "rezultati/orel_struktura", "--chr-set", "26",
+  "--recode", "12", "--out", "rezultati/orel_struktura"), stdout = FALSE)
+
+# pretvorba .ped v .geno
+ped2geno("rezultati/orel_struktura.ped", "rezultati/orel_struktura.geno")
+```
+
+```{r}
+#|echo: false
+
+# snmf za K = 1-6, vsak K 3-krat, z navzkrižno entropijo (~1,5 min)
+snmf_projekt <- snmf("rezultati/orel_struktura.geno", K = 1:6, repetitions = 3, entropy = TRUE,
+  project = "new", seed = 2026, CPU = 4)
+```
+
+```{r}
+#|echo: false
+
+# navzkrižna entropija za vsak K
+plot(snmf_projekt, col = "firebrick", pch = 19)
+```
+
+```{r}
+#|echo: false
+
+# najboljša od treh ponovitev pri K = 3 (najnižja entropija)
+najboljsa <- which.min(cross.entropy(snmf_projekt, K = 3))
+
+# matrika Q te ponovitve
+q_snmf <- as.data.frame(Q(snmf_projekt, K = 3, run = najboljsa))
+
+# povprečni Q po skupinah, zaokroženo
+q_snmf$skupina <- osebki$skupina
+summarise(group_by(q_snmf, skupina), across(starts_with("V"), ~ round(mean(.x), 2)))
+```
+
+```{r}
+#|echo: false
+
+# ime osebka in dolga oblika: ena vrstica = osebek × gruča
+q_snmf$osebek <- osebki$osebek
+q_snmf_dolga <- pivot_longer(q_snmf, cols = starts_with("V"), names_to = "gruca", values_to = "delez")
+
+# ime gruče po današnji skupini, ki ima v njej največji delež
+prevlada_snmf <- filter(q_snmf_dolga, skupina %in% c("GL_Con", "IS_Con", "NO_Con", "DK_Con"))
+prevlada_snmf <- summarise(group_by(prevlada_snmf, gruca, skupina), delez = mean(delez), .groups = "drop")
+prevlada_snmf <- slice_max(group_by(prevlada_snmf, gruca), delez, n = 1, with_ties = FALSE)
+prevlada_snmf$ime_gruce <- substr(prevlada_snmf$skupina, 1, 2)
+q_snmf_dolga <- left_join(q_snmf_dolga, prevlada_snmf[, c("gruca", "ime_gruce")], by = "gruca")
+
+# isti vrstni red orlov in okvirjev kot pri ADMIXTURE
+q_snmf_dolga$osebek <- factor(q_snmf_dolga$osebek, levels = q4_urejen$osebek)
+q_snmf_dolga$oznaka <- factor(sub("_", "\n", q_snmf_dolga$skupina), levels = sub("_", "\n", vrstni_red))
+```
+
+```{r}
+#|echo: false
+
+# vsak osebek je en stolpec; barva gruče je barva države, ki v njej prevladuje
+ggplot(q_snmf_dolga, aes(x = osebek, y = delez, fill = ime_gruce)) +
+  geom_col(width = 1) +
+  facet_grid(. ~ oznaka, scales = "free_x", space = "free_x") +
+  scale_fill_manual(values = barve_drzav, labels = c(GL = "gruča Grenlandije", IS = "gruča Islandije", NO = "gruča Norveške")) +
+  labs(x = NULL, y = "delež prednikov", fill = NULL) +
+  theme_minimal() +
+  theme(axis.text.x = element_blank(), panel.spacing.x = unit(0.1, "lines"), legend.position = "bottom",
+    strip.text.x = element_text(size = 8))
+```
+
+# Tortni diagrami na zemljevidu
+
+```{r}
+#|echo: false
+
+# deleži ADMIXTURE pri K = 3 v široki obliki: ena vrstica = osebek, stolpec = gruča (GL, IS, NO)
+q3_siroka <- filter(q_dolga, K == "K = 3")
+q3_siroka <- pivot_wider(q3_siroka[, c("osebek", "ime_gruce", "delez")], names_from = ime_gruce, values_from = delez)
+
+# dodamo skupine osebkov
+q3_osebki <- left_join(osebki, q3_siroka, by = "osebek")
+
+# dodamo metapodatke (država, obdobje, koordinate)
+q3_osebki <- left_join(q3_osebki, metapodatki, by = c("osebek", "skupina"))
+
+# samo današnji orli
+q3_danasnji <- filter(q3_osebki, obdobje == "Con")
+
+# povprečni Q in koordinate po državi; n je število orlov
+pite <- summarise(group_by(q3_danasnji, drzava),
+  IS = mean(IS), NO = mean(NO), GL = mean(GL),
+  lat = mean(lat, na.rm = TRUE), lon = mean(lon, na.rm = TRUE), n = n())
+pite
+```
+
+```{r}
+#|echo: false
+
+# tabelo pit pretvorimo v prostorske točke (koordinate v stopinjah, EPSG:4326)
+tocke <- st_as_sf(pite, coords = c("lon", "lat"), crs = 4326)
+
+# pretvorimo v evropsko projekcijo
+tocke <- st_transform(tocke, 3035)
+
+# koordinate v metrih dodamo v tabelo pit
+pite$x <- st_coordinates(tocke)[, 1]
+pite$y <- st_coordinates(tocke)[, 2]
+
+# obrisi držav (rnaturalearth) v isti projekciji
+svet <- ne_countries(scale = "medium", returnclass = "sf")
+svet <- st_transform(svet, 3035)
+```
+
+```{r}
+#|echo: false
+
+# zemljevid in tortni diagrami; pie_scale določa njihovo velikost
+ggplot() +
+  geom_sf(data = svet, fill = "grey92", colour = "grey60") +
+  geom_scatterpie(data = pite, aes(x = x, y = y, group = drzava), cols = c("GL", "IS", "NO"), pie_scale = 3) +
+  # ime države in število orlov pod tortnim diagramom (400 km nižje)
+  geom_text(data = pite, aes(x = x, y = y - 4e5, label = paste0(drzava, " (", n, ")")), size = 3.5) +
+  # izrez: 1.000 km okoli skrajnih pit
+  coord_sf(crs = 3035, xlim = range(pite$x) + c(-1e6, 1e6), ylim = range(pite$y) + c(-1e6, 1e6)) +
+  scale_fill_manual(values = barve_drzav, labels = c(GL = "gruča Grenlandije", IS = "gruča Islandije", NO = "gruča Norveške")) +
+  labs(x = NULL, y = NULL, fill = NULL) +
+  theme_minimal()
+```
+
+## Zemljevid po krajih
+
+```{r}
+#|echo: false
+
+# samo današnji orli s koordinatami
+q3_kraji <- filter(q3_danasnji, !is.na(lat), !is.na(lon))
+
+# povprečni Q po kraju (enake koordinate); n je število orlov na kraju
+kraji <- summarise(group_by(q3_kraji, drzava, lat, lon),
+  IS = mean(IS), NO = mean(NO), GL = mean(GL), n = n(), .groups = "drop")
+
+# število krajev in orlov s koordinatami
+nrow(kraji)
+```
+
+```{r}
+#|echo: false
+
+sum(kraji$n)
+```
+
+```{r}
+#|echo: false
+
+# kraje pretvorimo v evropsko projekcijo, enako kot zgoraj
+tocke_kraji <- st_transform(st_as_sf(kraji, coords = c("lon", "lat"), crs = 4326), 3035)
+kraji$x <- st_coordinates(tocke_kraji)[, 1]
+kraji$y <- st_coordinates(tocke_kraji)[, 2]
+
+# polmer tortnega diagrama v metrih: ploščina je sorazmerna s številom orlov
+kraji$polmer <- 50000 * sqrt(kraji$n)
+```
+
+```{r}
+#|echo: false
+
+ggplot() +
+  geom_sf(data = svet, fill = "grey92", colour = "grey60") +
+  # r = polmer v metrih (velikost po številu orlov)
+  geom_scatterpie(data = kraji, aes(x = x, y = y, group = paste(lat, lon), r = polmer), cols = c("GL", "IS", "NO"), colour = "white", linewidth = 0.2) +
+  # legenda velikosti: polmer pretvorimo nazaj v število orlov
+  geom_scatterpie_legend(kraji$polmer, x = min(kraji$x), y = min(kraji$y) - 3e5, n = 3, labeller = function(r) round((r / 50000)^2)) +
+  coord_sf(crs = 3035, xlim = range(kraji$x) + c(-6e5, 6e5), ylim = range(kraji$y) + c(-6e5, 6e5)) +
+  scale_fill_manual(values = barve_drzav, labels = c(GL = "gruča Grenlandije", IS = "gruča Islandije", NO = "gruča Norveške")) +
+  labs(x = NULL, y = NULL, fill = NULL) +
+  theme_minimal()
+```
+
+# Izolacija z razdaljo (IBD)
+
+```{r}
+#|echo: false
+
+# imena današnjih orlov v objektu
+imena <- indNames(orli_danasnji)
+
+# njihove koordinate v istem vrstnem redu
+koordinate <- metapodatki[match(imena, metapodatki$osebek), c("lon", "lat")]
+
+# obdržimo samo orle s koordinatami
+ima_koordinate <- !is.na(koordinate$lat)
+orli_ibd <- orli_danasnji[ima_koordinate, ]
+koordinate <- koordinate[ima_koordinate, ]
+
+# koliko orlov ostane
+nInd(orli_ibd)
+```
+
+```{r}
+#|echo: false
+
+# genetska razdalja: evklidska razdalja med genotipi (manjkajoče nadomestimo s povprečjem)
+Dgen <- dist(tab(orli_ibd, NA.method = "mean"))
+
+# geografska razdalja v km (po površju Zemlje, ne v stopinjah)
+Dgeo <- as.dist(geosphere::distm(as.matrix(koordinate)) / 1000)
+```
+
+```{r}
+#|echo: false
+
+# Mantelov test s 999 permutacijami
+set.seed(2026)
+ibd <- mantel.randtest(Dgen, Dgeo, nrepet = 999)
+ibd
+```
+
+```{r}
+#|echo: false
+
+# dva grafa v vrsti: levi (gostota) trikrat širši od desnega (permutacije)
+layout(matrix(1:2, nrow = 1), widths = c(3, 1))
+
+# gostota točk na mreži 300 × 300
+gostota <- MASS::kde2d(as.vector(Dgeo), as.vector(Dgen), n = 300)
+
+# barvna lestvica od bele do rdeče
+paleta <- colorRampPalette(c("white", "blue", "gold", "orange", "red"))
+
+# točke, nad njimi gostota in regresijska premica (rdeča, črtkana)
+plot(Dgeo, Dgen, pch = 20, cex = 0.5, xlab = "geografska razdalja (km)", ylab = "genetska razdalja")
+image(gostota, col = transp(paleta(300), 0.7), add = TRUE)
+points(Dgeo, Dgen, pch = 20, cex = 0.3, col = "grey30")
+abline(lm(as.vector(Dgen) ~ as.vector(Dgeo)), col = "red", lty = 2, lwd = 2)
+title("Izolacija z razdaljo", sub = paste0("Mantel r = ", round(ibd$obs, 3), ", p = ", ibd$pvalue))
+
+# histogram permutacij in prava vrednost (funkcija iz ade4)
+plot(ibd, main = "Permutacijski test", xlab = "r", ylab = "število permutacij")
+```
+
+## Samo celina
+
+```{r}
+#|echo: false
+
+# samo celinski orli
+celina <- substr(pop(orli_ibd), 1, 2) %in% c("NO", "DK", "ES")
+
+# razdalje samo za njih
+Dgen_celina <- dist(tab(orli_ibd[celina, ], NA.method = "mean"))
+Dgeo_celina <- as.dist(geosphere::distm(as.matrix(koordinate[celina, ])) / 1000)
+
+# Mantelov test
+set.seed(2026)
+ibd_celina <- mantel.randtest(Dgen_celina, Dgeo_celina, nrepet = 999)
+ibd_celina
+```
+
+```{r}
+#|echo: false
+
+# enako kot zgoraj, samo za celino
+layout(matrix(1:2, nrow = 1), widths = c(3, 1))
+gostota_celina <- MASS::kde2d(as.vector(Dgeo_celina), as.vector(Dgen_celina), n = 300)
+plot(Dgeo_celina, Dgen_celina, pch = 20, cex = 0.5, xlab = "geografska razdalja (km)", ylab = "genetska razdalja")
+image(gostota_celina, col = transp(paleta(300), 0.7), add = TRUE)
+points(Dgeo_celina, Dgen_celina, pch = 20, cex = 0.3, col = "grey30")
+abline(lm(as.vector(Dgen_celina) ~ as.vector(Dgeo_celina)), col = "red", lty = 2, lwd = 2)
+title("Izolacija z razdaljo: celina", sub = paste0("Mantel r = ", round(ibd_celina$obs, 3), ", p = ", ibd_celina$pvalue))
+plot(ibd_celina, main = "Permutacijski test", xlab = "r", ylab = "število permutacij")
+```
+# Shranimo rezultate
+
+```{r}
+#|echo: false
+
+# parni F_ST
+write_csv(fst_tabela, "rezultati/fst_parni.csv")
+
+# koordinate PCA
+write_csv(pca_plink, "rezultati/pca_plink.csv")
+
+# povprečni Q po državah (K = 3)
+write_csv(pite, "rezultati/admixture_K3_drzave.csv")
+```
+
+::: callout-important
+## Remember
+
+Slika 8.17: Trije scenariji (a) in rezultat ADMIXTURE za vsakega (b). Levo: P2 je nedavna mešanica P1, P3 in P4. Sredina: P2 je mešanica P1 in populacije, ki je nismo vzorčili (siva, „duh“). Desno: P1 se je nedavno odcepila od P2 in šla skozi močno ozko grlo; nobenega mešanja ni. Vir: Lawson, van Dorp & Falush (2018), Nature Communications 9: 3258, slika 2 (a, b), licenca CC BY 4.0. 
+:::
